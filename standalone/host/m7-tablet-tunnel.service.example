@@ -1,0 +1,11 @@
+[Unit]
+Description=Encrypted PC controls and display tunnel to M7
+After=network-online.target m7-pc-control.service
+
+[Service]
+ExecStart=/usr/bin/ssh -NT -i %h/.local/share/m7-control/tablet_key -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%h/.local/share/m7-control/known_hosts -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 127.0.0.1:8768:127.0.0.1:8768 -R 127.0.0.1:5907:127.0.0.1:5907 arman@TABLET_IP
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

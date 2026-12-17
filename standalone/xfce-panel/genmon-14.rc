@@ -1,0 +1,6 @@
+Command=/sbin/m7-settings --panel power
+UseLabel=0
+Text=
+UpdatePeriod=60000
+Font=Sans 10
+SingleRow=1

@@ -1,0 +1,486 @@
+#!/usr/bin/python3
+"""Lightweight native dashboard for the paired PC."""
+import collections
+import json
+from pathlib import Path
+import threading
+import subprocess
+import sys
+import urllib.request
+import urllib.error
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk, GLib, Gdk
+import math
+import time
+import fcntl
+
+CONFIG = json.loads(Path('/etc/m7/pc-control.json').read_text())
+
+
+def request(path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request('http://127.0.0.1:8768' + path, data=data,
+                                 headers={'Authorization': 'Bearer ' + CONFIG['token'], 'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=18 if body is not None else 4) as response:
+            result = json.load(response)
+    except urllib.error.HTTPError as error:
+        raise ValueError(json.load(error).get('error', 'PC control failed')) from None
+    if 'error' in result:
+        raise ValueError(result['error'])
+    return result
+
+
+class Dashboard(Gtk.Window):
+    def __init__(self):
+        super().__init__(title='PC Control')
+        self.set_wmclass('m7-pc-control', 'm7-pc-control')
+        self.set_default_size(1000, 540)
+        self.set_size_request(940, 500)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.closed = self.busy = self.paused = False
+        self.last_update = 0
+        self.metrics = {}
+        self.history = collections.deque(maxlen=360)
+        self.connect('destroy', self.close)
+        self.get_style_context().add_class('pc-deck')
+        Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)
+        css = Gtk.CssProvider()
+        css.load_from_data(b'''
+            @define-color deck_bg #11151d;
+            @define-color deck_panel #1b202b;
+            @define-color deck_border #303849;
+            @define-color deck_text #edf2fa;
+            @define-color deck_muted #a3afc3;
+            .pc-deck { background: @deck_bg; color: @deck_text; font-family: "DejaVu Sans"; font-size: 12px; }
+            .pc-deck headerbar { background: #171c26; border-bottom: 1px solid @deck_border; box-shadow: none; min-height: 38px; }
+            .pc-deck headerbar .title { color: @deck_text; font-size: 14px; font-weight: 700; }
+            .pc-deck headerbar .subtitle { color: @deck_muted; font-size: 10px; }
+            .deck-nav { background: #151a23; border-right: 1px solid @deck_border; padding: 12px 8px; }
+            .deck-nav button { background: transparent; border-color: transparent; border-radius: 8px; box-shadow: none; color: @deck_muted; padding: 10px 4px; }
+            .deck-nav button:checked { background: #23334b; color: #8bcbff; border-color: #34516f; }
+            .deck-panel { background: @deck_panel; border: 1px solid @deck_border; border-radius: 10px; padding: 12px; }
+            .deck-muted { color: @deck_muted; font-size: 11px; }
+            .deck-heading { color: #b6c3d7; font-size: 11px; font-weight: 700; }
+            .deck-value { color: @deck_text; font-size: 25px; font-weight: 700; }
+            .deck-cyan { color: #5cd9ed; }
+            .deck-purple { color: #c19bff; }
+            .deck-amber { color: #f4b178; }
+            .pc-deck button { color: @deck_text; background: #252c3a; border: 1px solid #3a4356; border-radius: 8px; box-shadow: none; text-shadow: none; }
+            .pc-deck button:hover { background: #303b50; border-color: #6687b2; }
+            .pc-deck button:active { background: #284c69; border-color: #78c8ed; }
+            .pc-deck button:focus { outline: 2px solid #78c8ed; outline-offset: -3px; }
+            .deck-key { padding: 6px; }
+            .deck-key label { font-size: 13px; }
+            .deck-live { color: #84e3b0; background: #18352d; border: 1px solid #345b4b; border-radius: 12px; padding: 4px 10px; font-size: 10px; font-weight: 700; }
+            .deck-offline { color: #ffcb91; background: #392c20; border-color: #685038; }
+            .deck-footer { color: @deck_muted; font-size: 10px; }
+            .pc-deck entry { color: @deck_text; background: #202735; border: 1px solid #445068; border-radius: 8px; min-height: 34px; }
+            .pc-deck list, .pc-deck treeview, .pc-deck treeview.view { background: @deck_panel; color: @deck_text; }
+            .pc-deck row { padding: 8px; border-bottom: 1px solid #2c3443; }
+            .pc-deck row:selected { background: #284463; }
+            .pc-deck treeview header button { background: #252e3e; color: #bbc9dd; border-radius: 0; }
+        ''')
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        header = Gtk.HeaderBar(title='PC CONTROL', subtitle='LAPTOP COMPANION', show_close_button=True)
+        self.header = header
+        self.set_titlebar(header)
+        self.connection = self.text('CONNECTING', 'deck-live')
+        header.pack_end(self.connection)
+        self.pause = Gtk.Button.new_from_icon_name('media-playback-pause-symbolic', Gtk.IconSize.BUTTON)
+        self.pause.set_size_request(44, 38)
+        self.pause.set_tooltip_text('Pause live telemetry')
+        self.pause.connect('clicked', self.toggle_pause)
+        header.pack_end(self.pause)
+        layout = Gtk.Box()
+        self.add(layout)
+        nav = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        nav.get_style_context().add_class('deck-nav')
+        layout.pack_start(nav, False, False, 0)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.NONE)
+        self.stack.set_margin_start(14); self.stack.set_margin_end(14)
+        self.stack.set_margin_top(12); self.stack.set_margin_bottom(10)
+        layout.pack_start(self.stack, True, True, 0)
+        self.nav_buttons = {}
+        for page, title, icon in [('deck', 'Deck', 'input-dialpad-symbolic'), ('overview', 'Charts', 'view-grid-symbolic'), ('apps', 'PC Apps', 'view-app-grid-symbolic'), ('memory', 'Memory', 'utilities-system-monitor-symbolic')]:
+            button = Gtk.ToggleButton()
+            button.add(self.key_content(title, icon, 22))
+            button.set_size_request(82, 64)
+            button.connect('toggled', self.navigate, page)
+            nav.pack_start(button, False, False, 0)
+            self.nav_buttons[page] = button
+        for title, icon, action in [('Display', 'video-display-symbolic', 'display-start'), ('Stop', 'media-playback-stop-symbolic', 'display-stop')]:
+            button = Gtk.Button()
+            button.add(self.key_content(title, icon, 22)); button.set_size_request(82, 58)
+            button.connect('clicked', lambda _, a=action: self.action(a))
+            nav.pack_end(button, False, False, 0)
+        self.build_overview()
+        self.build_deck()
+        self.build_apps()
+        self.build_memory()
+        self.show_all()
+        self.nav_buttons['deck'].set_active(True)
+        self.stack.set_visible_child_name('deck')
+        self.call('/apps', self.fill_apps)
+        self.timer = GLib.timeout_add(500, self.poll)
+        self.poll()
+
+    @staticmethod
+    def text(value, style=None):
+        label = Gtk.Label(label=value, xalign=0)
+        if style: label.get_style_context().add_class(style)
+        return label
+
+    def key_content(self, title, icon, size=24):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        if icon == 'utilities-system-monitor-symbolic':
+            icon = 'org.xfce.taskmanager'
+        image = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        image.set_pixel_size(size)
+        box.pack_start(image, True, True, 0)
+        label = Gtk.Label(label=title)
+        box.pack_end(label, False, False, 0)
+        return box
+
+    def panel(self, title=None):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.get_style_context().add_class('deck-panel')
+        if title: box.pack_start(self.text(title, 'deck-heading'), False, False, 0)
+        return box
+
+    def navigate(self, button, page):
+        if not button.get_active():
+            return
+        self.stack.set_visible_child_name(page)
+        for key, other in self.nav_buttons.items():
+            if other != button: other.set_active(False)
+
+    def build_overview(self):
+        overview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.stack.add_named(overview, 'overview')
+        cards = Gtk.Box(spacing=10, homogeneous=True)
+        overview.pack_start(cards, False, False, 0)
+        self.values, self.details, self.rings = {}, {}, {}
+        for name, title, color in [('cpu', 'PROCESSOR', 'deck-cyan'), ('ram', 'MEMORY', 'deck-purple'), ('disk', 'STORAGE', 'deck-amber')]:
+            card = self.panel()
+            row = Gtk.Box(spacing=8)
+            info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            info.pack_start(self.text(title, 'deck-heading'), False, False, 0)
+            self.values[name] = self.text('—', 'deck-value')
+            self.values[name].get_style_context().add_class(color)
+            info.pack_start(self.values[name], False, False, 0)
+            self.details[name] = self.text('Waiting for PC', 'deck-muted')
+            info.pack_start(self.details[name], False, False, 0)
+            row.pack_start(info, True, True, 0)
+            ring = Gtk.DrawingArea(width_request=64, height_request=72)
+            ring.connect('draw', self.draw_ring, name)
+            self.rings[name] = ring
+            row.pack_end(ring, False, False, 0)
+            card.pack_start(row, True, True, 0)
+            cards.pack_start(card, True, True, 0)
+        middle = Gtk.Box(spacing=12)
+        overview.pack_start(middle, True, True, 0)
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        middle.pack_start(left, True, True, 0)
+        graph = self.panel('SYSTEM ACTIVITY')
+        self.chart = Gtk.DrawingArea(height_request=132)
+        self.chart.set_hexpand(True); self.chart.set_vexpand(True)
+        self.chart.connect('draw', self.draw_chart)
+        graph.pack_start(self.chart, True, True, 0)
+        legend = Gtk.Box(spacing=16)
+        legend.pack_start(self.text('CPU · cyan', 'deck-cyan'), False, False, 0)
+        legend.pack_start(self.text('RAM · purple', 'deck-purple'), False, False, 0)
+        legend.pack_end(self.text('3 MIN', 'deck-muted'), False, False, 0)
+        graph.pack_end(legend, False, False, 0)
+        left.pack_start(graph, True, True, 0)
+        network = self.panel('NETWORK THROUGHPUT')
+        self.network = self.text('↓ —     ↑ —', 'deck-cyan')
+        self.network.set_markup('<span size="large">↓ —     ↑ —</span>')
+        network.pack_start(self.network, False, False, 0)
+        left.pack_end(network, False, False, 0)
+        right = self.panel('QUICK ACTIONS')
+        right.set_size_request(342, -1)
+        middle.pack_end(right, False, False, 0)
+        keys = Gtk.Grid(column_homogeneous=True, row_homogeneous=True, column_spacing=8, row_spacing=8)
+        actions = [('Browser', 'web-browser-symbolic', 'browser'), ('Files', 'folder-symbolic', 'files'), ('Terminal', 'utilities-terminal-symbolic', 'terminal'),
+                   ('Task Manager', 'utilities-system-monitor-symbolic', 'taskmanager'), ('Settings', 'preferences-system-symbolic', 'settings'), ('Lock PC', 'system-lock-screen-symbolic', 'lock'),
+                   ('Volume −', 'audio-volume-low-symbolic', 'volume-down'), ('Mute', 'audio-volume-muted-symbolic', 'mute'), ('Volume +', 'audio-volume-high-symbolic', 'volume-up')]
+        for index, (title, icon, action) in enumerate(actions):
+            button = Gtk.Button()
+            button.get_style_context().add_class('deck-key')
+            button.add(self.key_content(title, icon, 24)); button.set_size_request(84, 64)
+            button.connect('clicked', lambda _, a=action: self.action(a))
+            keys.attach(button, index % 3, index // 3, 1, 1)
+        right.pack_start(keys, True, True, 0)
+        media = Gtk.Box(spacing=8, homogeneous=True)
+        for title, icon, action in [('Previous track', 'media-skip-backward-symbolic', 'previous'), ('Play / pause', 'media-playback-start-symbolic', 'play-pause'), ('Next track', 'media-skip-forward-symbolic', 'next')]:
+            button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+            button.set_tooltip_text(title); button.get_accessible().set_name(title)
+            button.set_size_request(48, 42)
+            button.connect('clicked', lambda _, a=action: self.action(a))
+            media.pack_start(button, True, True, 0)
+        right.pack_end(media, False, False, 0)
+        self.footer = self.text('Connecting to paired PC…', 'deck-footer')
+        self.footer.set_ellipsize(3)
+        overview.pack_end(self.footer, False, False, 0)
+
+    def build_deck(self):
+        grid = Gtk.Grid(column_spacing=12, row_spacing=12, column_homogeneous=True, row_homogeneous=True)
+        self.stack.add_named(grid, 'deck')
+        self.deck_rings, self.deck_details = {}, {}
+        for index, (name, title) in enumerate([('cpu', 'CPU'), ('ram', 'RAM'), ('disk', 'DISK')]):
+            tile = self.panel()
+            label = self.text(title, 'deck-heading'); label.set_xalign(.5)
+            tile.pack_start(label, False, False, 0)
+            ring = Gtk.DrawingArea(width_request=78, height_request=70)
+            ring.connect('draw', self.draw_ring, name)
+            tile.pack_start(ring, True, True, 0)
+            detail = self.text('Connecting…', 'deck-muted'); detail.set_xalign(.5)
+            tile.pack_end(detail, False, False, 0)
+            self.deck_details[name] = detail; self.deck_rings[name] = ring
+            grid.attach(tile, index, 0, 1, 1)
+        network = self.panel('NETWORK')
+        network.pack_start(Gtk.Image.new_from_icon_name('network-transmit-receive-symbolic', Gtk.IconSize.DIALOG), True, True, 0)
+        self.deck_network = self.text('↓ —   ↑ —', 'deck-cyan'); self.deck_network.set_xalign(.5)
+        network.pack_end(self.deck_network, False, False, 0)
+        grid.attach(network, 3, 0, 1, 1)
+        for index, (title, icon, action) in enumerate([
+            ('Browser', 'web-browser-symbolic', 'browser'), ('Files', 'folder-symbolic', 'files'),
+            ('Terminal', 'utilities-terminal-symbolic', 'terminal'), ('Task Manager', 'utilities-system-monitor-symbolic', 'taskmanager'),
+            ('PC Settings', 'preferences-system-symbolic', 'settings'), ('Lock PC', 'system-lock-screen-symbolic', 'lock'),
+            ('Play / Pause', 'media-playback-start-symbolic', 'play-pause'), ('External Display', 'video-display-symbolic', 'display-start')]):
+            button = Gtk.Button()
+            button.get_style_context().add_class('deck-key')
+            button.add(self.key_content(title, icon, 42))
+            button.connect('clicked', lambda _, a=action: self.action(a))
+            grid.attach(button, index % 4, 1 + index // 4, 1, 1)
+
+    def build_apps(self):
+        box = self.panel('PC APPLICATIONS')
+        self.stack.add_named(box, 'apps')
+        self.search = Gtk.SearchEntry(placeholder_text='Search installed PC applications')
+        self.search.get_accessible().set_name('Search PC applications')
+        self.search.connect('search-changed', lambda *_: self.apps.invalidate_filter())
+        box.pack_start(self.search, False, False, 0)
+        self.apps = Gtk.ListBox()
+        self.apps.set_filter_func(lambda row: self.search.get_text().casefold() in row.name.casefold())
+        self.apps.connect('row-activated', lambda _, row: self.action('launch', row.app))
+        scroll = Gtk.ScrolledWindow(); scroll.add(self.apps)
+        box.pack_start(scroll, True, True, 0)
+        box.pack_end(self.text('Select an application to open it on your laptop.', 'deck-muted'), False, False, 0)
+
+    def build_memory(self):
+        box = self.panel('APPLICATION MEMORY · PROPORTIONAL SHARE')
+        self.stack.add_named(box, 'memory')
+        self.processes = Gtk.ListStore(str, str)
+        tree = Gtk.TreeView(model=self.processes)
+        for index, title in enumerate(('Application / process', 'RAM used')):
+            column = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=index)
+            column.set_expand(index == 0); tree.append_column(column)
+        scroll = Gtk.ScrolledWindow(); scroll.add(tree)
+        box.pack_start(scroll, True, True, 0)
+        box.pack_end(self.text('Top 8 readable user apps · shared memory counted proportionally', 'deck-muted'), False, False, 0)
+
+    def close(self, *_):
+        self.closed = True
+        GLib.source_remove(self.timer)
+        Gtk.main_quit()
+
+    def toggle_pause(self, *_):
+        self.paused = not self.paused
+        self.pause.set_image(Gtk.Image.new_from_icon_name('media-playback-start-symbolic' if self.paused else 'media-playback-pause-symbolic', Gtk.IconSize.BUTTON))
+        self.pause.set_tooltip_text('Resume telemetry' if self.paused else 'Pause telemetry')
+        self.connection.set_text('PAUSED' if self.paused else 'CONNECTING')
+        if not self.paused: self.poll()
+
+    def call(self, path, done=None, body=None):
+        def worker():
+            try: value, error = request(path, body), None
+            except Exception as exc: value, error = None, str(exc)
+            def finish():
+                if self.closed: return False
+                if path.startswith('/stats'): self.busy = False
+                if error:
+                    self.footer.set_text('PC unavailable · ' + error)
+                    self.header.set_subtitle(error[:65])
+                    if path.startswith('/stats'):
+                        self.connection.set_text('OFFLINE')
+                        self.connection.get_style_context().add_class('deck-offline')
+                elif done: done(value)
+                return False
+            GLib.idle_add(finish)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def fill_apps(self, apps):
+        theme = Gtk.IconTheme.get_default()
+        def metadata(item):
+            return item if isinstance(item, dict) else {'name': item, 'icon': 'application-x-executable-symbolic'}
+        for app, item in sorted(apps.items(), key=lambda pair: metadata(pair[1])['name'].casefold()):
+            data = metadata(item)
+            row = Gtk.ListBoxRow(); row.app, row.name = app, data['name']
+            line = Gtk.Box(spacing=12)
+            icon = data.get('icon') or 'application-x-executable-symbolic'
+            if '/' in icon or not theme.has_icon(icon): icon = 'application-x-executable-symbolic'
+            image = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR)
+            line.pack_start(image, False, False, 0)
+            line.pack_start(self.text(row.name), True, True, 0)
+            line.pack_end(Gtk.Image.new_from_icon_name('go-next-symbolic', Gtk.IconSize.BUTTON), False, False, 0)
+            row.add(line); self.apps.add(row)
+        self.apps.show_all()
+
+    def action(self, action, app=None):
+        if action == 'display-stop': subprocess.run(['pkill', '-f', '^vncviewer.*m7-control/vnc.auth'], check=False)
+        self.footer.set_text('Sending control to PC…')
+        self.header.set_subtitle('Sending control to PC…')
+        def complete(result):
+            self.footer.set_text(result.get('message', 'Control sent to PC'))
+            self.header.set_subtitle(result.get('message', 'Control sent to PC'))
+        self.call('/action', complete, {'action': action, 'app': app})
+
+    def poll(self):
+        if not self.busy and not self.paused and self.get_visible() and self.get_mapped():
+            self.busy = True
+            self.call('/stats?memory=1' if self.stack.get_visible_child_name() == 'memory' else '/stats', self.update)
+        return True
+
+    def update(self, data):
+        used, total = data['memory_used'], data['memory_total']
+        ram, disk = used / total * 100, data['disk_used'] / data['disk_total'] * 100
+        self.metrics = dict(cpu=data['cpu'], ram=ram, disk=disk)
+        self.last_update = time.monotonic()
+        self.values['cpu'].set_text(f"{data['cpu']:.0f}%")
+        self.values['ram'].set_text(f'{used / 2**30:.2f} GiB')
+        self.values['disk'].set_text(f'{disk:.0f}%')
+        self.details['cpu'].set_text('PC processor usage')
+        self.details['ram'].set_text(f'{total / 2**30:.2f} GiB installed · {ram:.0f}% used')
+        self.details['disk'].set_text(f"{data.get('disk_free', data['disk_total'] - data['disk_used']) / 2**30:.1f} GiB available")
+        self.network.set_markup(f"<span size='large'>↓ {data['rx'] / 1024:.0f}  <span size='small'>KiB/s</span>     ↑ {data['tx'] / 1024:.0f}  <span size='small'>KiB/s</span></span>")
+        self.history.append((data['cpu'], ram)); self.chart.queue_draw()
+        for ring in self.rings.values(): ring.queue_draw()
+        for ring in self.deck_rings.values(): ring.queue_draw()
+        self.deck_details['cpu'].set_text('PC processor usage')
+        self.deck_details['ram'].set_text(f'{used / 2**30:.2f} / {total / 2**30:.2f} GiB')
+        self.deck_details['disk'].set_text(self.details['disk'].get_text())
+        self.deck_network.set_text(f"↓ {data['rx'] / 1024:.0f}   ↑ {data['tx'] / 1024:.0f} KiB/s")
+        if self.stack.get_visible_child_name() == 'memory':
+            self.processes.clear()
+            for name, size in data['processes']: self.processes.append((name, f'{size / 2**20:.1f} MiB'))
+        if not self.paused:
+            self.connection.set_text('LIVE · 0.5s')
+            self.connection.get_style_context().remove_class('deck-offline')
+        self.footer.set_text('PAIRED PC  ·  Encrypted connection  ·  ' + time.strftime('%H:%M:%S'))
+
+    def draw_ring(self, widget, context, name):
+        colors = {'cpu': (.36, .85, .93), 'ram': (.76, .61, 1), 'disk': (.96, .69, .47)}
+        width, height = widget.get_allocated_width(), widget.get_allocated_height()
+        x, y, radius = width / 2, height / 2, min(width, height) / 2 - 6
+        context.set_line_width(5)
+        context.set_source_rgb(.2, .24, .31)
+        context.arc(x, y, radius, 0, math.tau); context.stroke()
+        context.set_source_rgb(*colors[name]); context.set_line_cap(1)
+        value = max(0, min(100, self.metrics.get(name, 0)))
+        context.arc(x, y, radius, -math.pi / 2, -math.pi / 2 + math.tau * value / 100); context.stroke()
+        context.select_font_face('DejaVu Sans'); context.set_font_size(20 if min(width, height) >= 78 else 12)
+        text = f'{value:.0f}%'
+        ext = context.text_extents(text)
+        context.move_to(x - ext.width / 2 - ext.x_bearing, y + 4); context.show_text(text)
+
+    def draw_chart(self, widget, context):
+        width, height = widget.get_allocated_width(), widget.get_allocated_height()
+        left, right, top, bottom = 25, width - 5, 8, height - 16
+        context.set_line_width(1); context.select_font_face('DejaVu Sans'); context.set_font_size(9)
+        for percent in (0, 25, 50, 75, 100):
+            y = bottom - percent / 100 * (bottom - top)
+            context.set_source_rgb(.18, .22, .29)
+            context.move_to(left, y); context.line_to(right, y); context.stroke()
+            context.set_source_rgb(.6, .66, .75); context.move_to(0, y + 3); context.show_text(str(percent))
+        for tick in range(7):
+            x = left + (right - left) * tick / 6
+            context.set_source_rgb(.16, .2, .26); context.move_to(x, top); context.line_to(x, bottom); context.stroke()
+        for index, color in enumerate(((.36, .85, .93), (.76, .61, 1))):
+            points = [(left + (right - left) * (360 - len(self.history) + i) / 359,
+                       bottom - point[index] / 100 * (bottom - top)) for i, point in enumerate(self.history)]
+            if not points: continue
+            context.move_to(points[0][0], bottom)
+            for x, y in points: context.line_to(x, y)
+            context.line_to(points[-1][0], bottom); context.close_path()
+            context.set_source_rgba(*color, .08); context.fill()
+            context.set_source_rgb(*color); context.set_line_width(1.8)
+            for i, (x, y) in enumerate(points):
+                if i == 0: context.move_to(x, y)
+                else: context.line_to(x, y)
+            context.stroke()
+        context.set_source_rgb(.6, .66, .75); context.move_to(left, height - 2); context.show_text('180s ago')
+        context.move_to(max(left, right - 22), height - 2); context.show_text('now')
+
+
+def display_overlay():
+    folder = Path('/home/arman/.local/share/m7-control')
+    lock = (folder / 'display-overlay.lock').open('w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    overlay = Gtk.Window(title='Exit External Display')
+    overlay.set_decorated(False)
+    overlay.set_resizable(False)
+    overlay.set_keep_above(True)
+    overlay.set_skip_taskbar_hint(True)
+    overlay.set_skip_pager_hint(True)
+    overlay.set_accept_focus(False)
+    overlay.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+    overlay.stick()
+    button = Gtk.Button()
+    line = Gtk.Box(spacing=8, margin=8)
+    line.pack_start(Gtk.Image.new_from_icon_name('go-previous-symbolic', Gtk.IconSize.BUTTON), False, False, 0)
+    label = Gtk.Label(label='Exit Display')
+    line.pack_start(label, False, False, 0)
+    button.add(line)
+    button.set_size_request(170, 46)
+    button.set_tooltip_text('Close the PC display and return to the tablet desktop')
+    overlay.add(button)
+    overlay.connect('destroy', Gtk.main_quit)
+    def leave(*_):
+        button.set_sensitive(False)
+        label.set_text('Returning…')
+        def worker():
+            subprocess.run(['pkill', '-f', '^vncviewer.*m7-control/vnc.auth'], check=False)
+            try:
+                request('/action', {'action': 'display-stop'})
+            except Exception as error:
+                print('Display reset:', error, flush=True)
+            GLib.idle_add(overlay.destroy)
+        threading.Thread(target=worker, daemon=True).start()
+    button.connect('clicked', leave)
+    overlay.show_all()
+    screen = overlay.get_screen()
+    overlay.move(screen.get_width() - 184, 8)
+    started, seen = time.monotonic(), False
+    def watch():
+        nonlocal seen
+        running = subprocess.run(['pgrep', '-f', '^vncviewer.*m7-control/vnc.auth'], stdout=subprocess.DEVNULL).returncode == 0
+        seen = seen or running
+        if not running and (seen or time.monotonic() - started > 15):
+            overlay.destroy()
+            return False
+        if overlay.get_window():
+            overlay.get_window().raise_()
+        return True
+    timer = GLib.timeout_add(500, watch)
+    Gtk.main()
+    if GLib.MainContext.default().find_source_by_id(timer):
+        GLib.source_remove(timer)
+    lock.close()
+
+
+if len(sys.argv) == 2 and sys.argv[1] == '--display-overlay':
+    display_overlay()
+elif len(sys.argv) == 2 and sys.argv[1] in ('--display-start', '--display-stop'):
+    action = sys.argv[1][2:]
+    if action == 'display-stop':
+        subprocess.run(['pkill', '-f', '^vncviewer.*m7-control/vnc.auth'], check=False)
+    print(request('/action', {'action': action}))
+else:
+    Dashboard()
+    Gtk.main()

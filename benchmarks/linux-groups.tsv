@@ -1,0 +1,9 @@
+# Group<TAB>regular expression on full executable path. First matching rule wins.
+kernel-facing-init	^/init$
+android-vendor	^/vendor/(bin|sbin)/
+android-vendor	^/system/bin/(hwservicemanager|vndservicemanager|servicemanager|audioserver|wmt_loader|wmt_launcher)$
+remaining-android	^/system/(bin|xbin)/
+compositor	/(cage|sway|labwc|weston)$
+shell	/(m7-shell|m7-launcher|qmlscene)$
+linux-core	/(wpa_supplicant|udhcpc)$
+background	/(pulseaudio|sshd|m7audio|minimediaservice|m7cam)$

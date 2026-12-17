@@ -1,0 +1,79 @@
+--- a/native/controller.py
++++ b/native/controller.py
+@@ -1,6 +1,8 @@
+ #!/usr/bin/python
+ """USB stream backend; XFCE's own display panel controls the layout."""
+ import fcntl
++import base64
++import shlex
+ import json
+ import os
+ import re
+@@ -28,6 +30,13 @@
+ 
+ def adb(serial, *args, check=True, timeout=5):
+     return run(str(BASE / 'platform-tools/adb'), '-s', serial, *args, env=ENV, check=check, timeout=timeout)
++
++def linux_ssh(command):
++    pair = Path.home() / '.local/share/m7-control'
++    return run('ssh', '-i', str(pair / 'tablet_key'), '-o', 'BatchMode=yes',
++               '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=' + str(pair / 'known_hosts'),
++               '-o', 'ConnectTimeout=5', 'arman@10.168.148.145', command, timeout=15)
++
+ 
+ def write_json(path, data):
+     temporary = path.with_suffix('.tmp')
+@@ -112,6 +121,13 @@
+         })
+ 
+     def attached(self):
++        if (RUNTIME / 'linux-request').exists():
++            for device in Path('/sys/bus/usb/devices').glob('*'):
++                try:
++                    if (device / 'serial').read_text().strip() == 'HA1D2YN8' and 'M7 Linux' in (device / 'product').read_text():
++                        return 'HA1D2YN8', 'linux:' + (device / 'devnum').read_text().strip()
++                except OSError:
++                    continue
+         lines = run(str(BASE / 'platform-tools/adb'), 'devices', '-l', env=ENV, check=False, timeout=2).splitlines()
+         attached = {}
+         for line in lines:
+@@ -138,7 +154,7 @@
+         if self.log:
+             self.log.close()
+             self.log = None
+-        if self.serial:
++        if self.serial and not str(self.transport_id).startswith('linux:'):
+             adb(self.serial, 'reverse', '--remove', 'tcp:' + PORT, check=False)
+             adb(self.serial, 'shell', 'am', 'force-stop', 'com.gaurav.avnc', check=False)
+         (RUNTIME / 'vnc.auth').unlink(missing_ok=True)
+@@ -260,6 +276,17 @@
+                 if self.vnc.poll() is not None or time.monotonic()>deadline:
+                     raise RuntimeError('Native stream failed to start. See native/vnc.log.')
+                 time.sleep(.1)
++        if str(self.transport_id).startswith('linux:'):
++            encoded = base64.b64encode(auth.read_bytes()).decode()
++            linux_ssh("umask 077; mkdir -p /home/arman/.local/share/m7-control; printf %s " + shlex.quote(encoded) +
++                      " | base64 -d > /home/arman/.local/share/m7-control/vnc.auth; "
++                      "setsid env DISPLAY=:0 XAUTHORITY=/run/m7-x11/Xauthority vncviewer -FullScreen "
++                      "-Shared -passwd /home/arman/.local/share/m7-control/vnc.auth 127.0.0.1::5907 "
++                      "</dev/null >/home/arman/.local/share/m7-control/viewer.log 2>&1 & "
++                      "nohup env DISPLAY=:0 /sbin/m7-pc-control --display-overlay "
++                      "</dev/null >/home/arman/.local/share/m7-control/overlay.log 2>&1 &")
++            self.geometry = geometry
++            return
+         adb(self.serial, 'reverse', '--no-rebind', 'tcp:' + PORT, 'tcp:' + PORT)
+         adb(self.serial, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP', check=False)
+         uri=f'vnc://127.0.0.1:{PORT}?ConnectionName={quote(name)}&VncPassword={password}&SecurityType=2'
+@@ -289,9 +316,10 @@
+             self.saved_layout = None
+             if self.preference.exists():
+                 self.saved_layout = json.loads(self.preference.read_text())
+-            adb(serial, 'shell', 'am', 'force-stop', 'com.gaurav.avnc', check=False)
++            if not str(transport_id).startswith('linux:'):
++                adb(serial, 'shell', 'am', 'force-stop', 'com.gaurav.avnc', check=False)
+         if serial and not self.ready:
+-            if adb(serial, 'shell', 'pm', 'path', 'com.gaurav.avnc', check=False).startswith('package:'):
++            if str(transport_id).startswith('linux:') or adb(serial, 'shell', 'pm', 'path', 'com.gaurav.avnc', check=False).startswith('package:'):
+                 self.connect()
+             else:
+                 self.error = 'Install AVNC on the connected Android device.'

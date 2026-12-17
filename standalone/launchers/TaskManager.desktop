@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Task Manager
+Exec=/sbin/m7-taskmanager
+Icon=utilities-system-monitor
+Terminal=false
+StartupWMClass=M7-taskmanager
+Categories=System;Monitor;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PC Control
+Exec=/sbin/m7-pc-control
+Icon=computer
+Terminal=false
+StartupWMClass=m7-pc-control
+Categories=Utility;

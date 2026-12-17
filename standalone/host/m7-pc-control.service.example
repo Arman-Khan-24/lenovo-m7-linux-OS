@@ -1,0 +1,13 @@
+[Unit]
+Description=Paired M7 PC control API
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/m7-control/pc-control-host.py
+Environment=DISPLAY=:0.0
+Environment=XAUTHORITY=%h/.Xauthority
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

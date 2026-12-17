@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Crush
+Exec=/sbin/m7-crush
+Icon=utilities-terminal
+Terminal=false
+StartupWMClass=Crush
+Categories=Development;

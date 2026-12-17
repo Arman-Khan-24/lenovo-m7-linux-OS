@@ -1,0 +1,25 @@
+// Firefox profile for the 1 GB framebuffer tablet. Keep the browser sandbox enabled.
+user_pref("dom.ipc.processCount", 1);
+user_pref("dom.ipc.processCount.webIsolated", 1);
+user_pref("fission.autostart", false);
+user_pref("gfx.webrender.software", true);
+user_pref("layers.acceleration.disabled", true);
+user_pref("media.hardware-video-decoding.enabled", false);
+user_pref("network.dns.disableIPv6", true);
+user_pref("browser.sessionstore.max_tabs_undo", 1);
+user_pref("browser.sessionstore.max_windows_undo", 0);
+user_pref("browser.cache.memory.capacity", 16384);
+user_pref("browser.cache.disk.capacity", 51200);
+user_pref("toolkit.telemetry.enabled", false);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage", "https://duckduckgo.com/");
+user_pref("browser.startup.page", 1);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
+user_pref("browser.tabs.remote.separatePrivilegedContentProcess", false);
+user_pref("ui.prefersReducedMotion", 1);
+user_pref("image.animation_mode", "once");
+user_pref("media.autoplay.default", 5);
+user_pref("browser.tabs.unloadOnLowMemory", true);

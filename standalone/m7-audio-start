@@ -1,0 +1,22 @@
+#!/bin/sh
+# Start PulseAudio null sink + direct MediaTek Audio HAL bridge (non-mmap).
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /run/m7pulse /var/log/m7-standalone
+chmod 711 /run/m7pulse
+
+if ! pgrep -x pulseaudio >/dev/null; then
+ rm -f /run/m7pulse/native /run/m7pulse/pcm
+ setsid pulseaudio --system=false -n -F /etc/m7/m7.pa --daemonize=no --exit-idle-time=-1 --log-target=stderr --disallow-module-loading --disallow-exit </dev/null >/var/log/m7-standalone/pulse.log 2>&1 &
+ for i in 1 2 3 4 5 6 7 8 9 10; do
+  [ -S /run/m7pulse/native ] && [ -S /run/m7pulse/pcm ] && break
+  sleep 0.3
+ done
+ chmod 666 /run/m7pulse/native 2>/dev/null || :
+ chmod 600 /run/m7pulse/pcm 2>/dev/null || :
+fi
+
+if ! pgrep -x m7-audio-hal >/dev/null; then
+ setsid env LD_LIBRARY_PATH=/vendor/lib:/vendor/lib/hw:/system/lib/vndk-28:/system/lib/vndk-sp-28:/system/lib \
+  /sbin/m7-audio-hal play /run/m7pulse/pcm </dev/null >/var/log/m7-standalone/audio-hal.log 2>&1 &
+fi

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <focus><focusNew>yes</focusNew><followMouse>no</followMouse><raiseOnFocus>no</raiseOnFocus></focus>
+  <theme><name>M7</name><titleLayout>NLIMC</titleLayout><keepBorder>yes</keepBorder>
+    <font place="ActiveWindow"><name>DejaVu Sans</name><size>13</size><weight>Bold</weight></font>
+    <font place="InactiveWindow"><name>DejaVu Sans</name><size>13</size></font>
+    <font place="MenuItem"><name>DejaVu Sans</name><size>14</size></font>
+  </theme>
+  <placement><policy>Smart</policy><center>yes</center></placement>
+  <desktops><number>1</number><firstdesk>1</firstdesk><names><name>Debian</name></names></desktops>
+  <keyboard>
+    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="A-F4"><action name="Close"/></keybind>
+    <keybind key="C-A-t"><action name="Execute"><command>xterm -fa 'DejaVu Sans Mono' -fs 12</command></action></keybind>
+    <keybind key="W-space"><action name="ShowMenu"><menu>root-menu</menu></action></keybind>
+    <keybind key="XF86AudioRaiseVolume"><action name="Execute"><command>/sbin/m7-settings --volume up</command></action></keybind>
+    <keybind key="XF86AudioLowerVolume"><action name="Execute"><command>/sbin/m7-settings --volume down</command></action></keybind>
+    <keybind key="XF86AudioMute"><action name="Execute"><command>/sbin/m7-settings --volume mute</command></action></keybind>
+  </keyboard>
+  <mouse><dragThreshold>8</dragThreshold><doubleClickTime>400</doubleClickTime>
+    <context name="Titlebar">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>
+      <mousebind button="Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
+    </context>
+    <context name="Client"><mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind></context>
+    <context name="Close"><mousebind button="Left" action="Click"><action name="Close"/></mousebind></context>
+    <context name="Maximize"><mousebind button="Left" action="Click"><action name="ToggleMaximize"/></mousebind></context>
+    <context name="Iconify"><mousebind button="Left" action="Click"><action name="Iconify"/></mousebind></context>
+    <context name="Root"><mousebind button="Right" action="Press"><action name="ShowMenu"><menu>root-menu</menu></action></mousebind></context>
+  </mouse>
+  <menu><file>/etc/m7/openbox-menu.xml</file><hideDelay>400</hideDelay><middle>no</middle></menu>
+</openbox_config>

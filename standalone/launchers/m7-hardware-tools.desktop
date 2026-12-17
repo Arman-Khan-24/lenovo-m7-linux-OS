@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Hardware Tools
+Exec=/sbin/m7-hardware-tools
+Icon=applications-engineering
+Terminal=false
+StartupWMClass=m7-hardware-tools
+Categories=System;

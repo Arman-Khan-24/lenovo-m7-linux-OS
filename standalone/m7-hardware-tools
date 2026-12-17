@@ -1,0 +1,63 @@
+#!/usr/bin/python3
+"""Native entry points for installed network and hardware tools."""
+import ipaddress
+import subprocess
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk
+
+
+def terminal(title, command):
+    subprocess.Popen(['xterm', '-hold', '-T', title, '-fa', 'Monospace', '-fs', '11', '-e'] + command,
+                     start_new_session=True)
+
+
+window = Gtk.Window(title='Hardware Tools')
+window.set_wmclass('m7-hardware-tools', 'm7-hardware-tools')
+window.set_default_size(680, 430)
+window.set_position(Gtk.WindowPosition.CENTER)
+window.connect('destroy', Gtk.main_quit)
+window.set_titlebar(Gtk.HeaderBar(title='Hardware Tools', subtitle='Network, USB and serial', show_close_button=True))
+body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin=24)
+window.add(body)
+body.pack_start(Gtk.Label(label='Inspect connected hardware and devices on your network.', xalign=0), False, False, 0)
+grid = Gtk.Grid(column_spacing=12, row_spacing=12, column_homogeneous=True)
+for index, (name, callback) in enumerate([
+    ('USB devices', lambda *_: terminal('USB devices', ['lsusb'])),
+    ('Wi-Fi connection', lambda *_: terminal('Wi-Fi status', ['wpa_cli', '-p', '/run/wpa_supplicant', '-i', 'wlan0', 'status'])),
+    ('Wi-Fi capabilities', lambda *_: terminal('Wi-Fi capabilities', ['iw', 'list'])),
+    ('Bluetooth', lambda *_: subprocess.Popen(['/sbin/m7-settings', '--tab', 'bluetooth'], start_new_session=True)),
+    ('Serial terminal setup', lambda *_: terminal('Serial terminal', ['minicom', '-s'])),
+    ('Network interfaces', lambda *_: terminal('Network interfaces', ['ip', '-brief', 'address'])),
+]):
+    button = Gtk.Button(label=name, height_request=44)
+    button.connect('clicked', callback)
+    grid.attach(button, index % 2, index // 2, 1, 1)
+body.pack_start(grid, False, False, 0)
+line = Gtk.Box(spacing=12)
+target = Gtk.Entry(placeholder_text='Device IP address to inspect')
+line.pack_start(target, True, True, 0)
+scan = Gtk.Button(label='Scan TCP ports')
+line.pack_end(scan, False, False, 0)
+body.pack_start(line, False, False, 0)
+message = Gtk.Label(label='NFC/RFID, infrared and sub-GHz require compatible external hardware.', xalign=0)
+message.set_line_wrap(True)
+body.pack_start(message, False, False, 0)
+
+
+def scan_target(*_):
+    try:
+        address = ipaddress.ip_address(target.get_text().strip())
+    except ValueError:
+        message.set_text('Enter one valid IPv4 or IPv6 address.')
+        return
+    command = ['nmap', '-sT', '-sV', '--top-ports', '100', '--host-timeout', '90s']
+    if address.version == 6:
+        command.append('-6')
+    terminal('Network scan · ' + str(address), command + [str(address)])
+
+
+scan.connect('clicked', scan_target)
+target.connect('activate', scan_target)
+window.show_all()
+Gtk.main()

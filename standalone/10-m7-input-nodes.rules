@@ -1,0 +1,2 @@
+# Stock kernel lacks devtmpfs. Create evdev nodes before udev announces input hotplug to Xorg.
+ACTION=="add", SUBSYSTEM=="input", KERNEL=="event*", RUN+="/bin/busybox mdev -s"

@@ -1,0 +1,117 @@
+#!/usr/bin/python3
+"""Handle the physical power key without taking ownership of volume events."""
+import fcntl
+import glob
+import os
+from pathlib import Path
+import select
+import struct
+import subprocess
+import sys
+import time
+import queue
+import threading
+
+SCREEN_OFF = Path('/run/m7/screen-off')
+BRIGHTNESS = Path('/sys/class/leds/lcd-backlight/brightness')
+SAVED_BRIGHTNESS = Path('/run/m7/screen-brightness')
+EVENT = struct.Struct('@llHHi')
+
+
+def screen(mode):
+    off = not SCREEN_OFF.exists() if mode == 'toggle' else mode == 'off'
+    if off:
+        current = int(BRIGHTNESS.read_text())
+        if current > 0:
+            SAVED_BRIGHTNESS.write_text(str(current))
+        BRIGHTNESS.write_text('0')
+        SCREEN_OFF.touch()
+    else:
+        # Leave framebuffer scanout running; vendor blank/unblank cannot recover it reliably.
+        brightness = int(SAVED_BRIGHTNESS.read_text()) if SAVED_BRIGHTNESS.exists() else 160
+        BRIGHTNESS.write_text(str(max(1, min(255, brightness))))
+        SCREEN_OFF.unlink(missing_ok=True)
+    print('screen=' + ('off' if off else 'on'), flush=True)
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == '--screen':
+        if sys.argv[2] not in ('on', 'off', 'toggle'):
+            raise SystemExit(64)
+        screen(sys.argv[2])
+        return
+    if Path('/proc/1/comm').read_text().strip() != 'm7-init':
+        raise SystemExit('Physical key service requires standalone Debian')
+    lock = open('/run/m7/keys.lock', 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    volume_events = queue.Queue(maxsize=1)
+    def volume_worker():
+        while True:
+            direction = volume_events.get()
+            try:
+                env = dict(os.environ, DISPLAY=':0', XAUTHORITY='/run/m7-x11/Xauthority')
+                result = subprocess.run(['/sbin/m7-settings', '--volume', direction], env=env,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                print(f'volume={direction} status={result.returncode}', flush=True)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                print(f'volume error: {error}', flush=True)
+            finally:
+                volume_events.task_done()
+    threading.Thread(target=volume_worker, daemon=True).start()
+    while True:
+        node = None
+        for item in glob.glob('/sys/class/input/event*/device/name'):
+            if Path(item).read_text().strip() == 'mtk-kpd':
+                node = '/dev/input/' + Path(item).parents[1].name
+                break
+        if node is None:
+            time.sleep(1)
+            continue
+        print('physical-keys=' + node, flush=True)
+        held = None
+        menu_shown = False
+        try:
+            with open(node, 'rb', buffering=0) as keypad:
+                # One owner for the three physical buttons; Bluetooth media keys stay with Xorg.
+                fcntl.ioctl(keypad, 0x40044590, 1)  # EVIOCGRAB
+                last_volume = 0
+                while True:
+                    if select.select([keypad], [], [], 0.1)[0]:
+                        event = keypad.read(EVENT.size)
+                        if len(event) != EVENT.size:
+                            break
+                        _, _, kind, code, value = EVENT.unpack(event)
+                        if kind != 1:
+                            continue
+                        if code in (114, 115):
+                            print(f'volume-key code={code} value={value}', flush=True)
+                            now = time.monotonic()
+                            if value == 1 or (value == 2 and now - last_volume >= 0.15):
+                                try:
+                                    volume_events.put_nowait('up' if code == 115 else 'down')
+                                    last_volume = now
+                                except queue.Full:
+                                    pass
+                        if code == 116 and value == 1:
+                            held = time.monotonic()
+                            menu_shown = False
+                        elif code == 116 and value == 0 and held is not None:
+                            if not menu_shown:
+                                screen('toggle')
+                            held = None
+                    if held is not None and not menu_shown and time.monotonic() - held >= 1.2:
+                        screen('on')
+                        env = dict(os.environ, DISPLAY=':0', XAUTHORITY='/run/m7-x11/Xauthority')
+                        subprocess.Popen(['/sbin/m7-settings', '--tab', 'system'], env=env, start_new_session=True)
+                        print('power-menu=opened', flush=True)
+                        menu_shown = True
+        except OSError as error:
+            print(f'key-service error: {error}', flush=True)
+            time.sleep(1)
+
+
+if __name__ == '__main__':
+    main()

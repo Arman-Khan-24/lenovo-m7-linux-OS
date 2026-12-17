@@ -1,0 +1,6 @@
+Command=/sbin/m7-settings --panel speed
+UseLabel=0
+Text=
+UpdatePeriod=5000
+Font=Sans 10
+SingleRow=1

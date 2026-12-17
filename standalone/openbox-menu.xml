@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_menu xmlns="http://openbox.org/3.4/menu">
+  <menu id="system-menu" label="System">
+    <item label="Rotate Screen (Toggle)"><action name="Execute"><command>/sbin/m7-rotate toggle</command></action></item>
+    <item label="Reconnect Wi-Fi"><action name="Execute"><command>/sbin/m7-wifi-up</command></action></item>
+    <item label="Reconnect Bluetooth"><action name="Execute"><command>/sbin/m7-bt-start</command></action></item>
+    <item label="Restart Audio"><action name="Execute"><command>/sbin/m7-audio-start</command></action></item>
+    <separator/>
+    <item label="Reboot"><action name="Execute"><command>/sbin/m7-power reboot</command></action></item>
+    <item label="Power Off"><action name="Execute"><command>/sbin/m7-power poweroff</command></action></item>
+    <item label="Reboot to Bootloader"><action name="Execute"><command>/sbin/m7-power bootloader</command></action></item>
+  </menu>
+  <menu id="root-menu" label="Debian">
+    <item label="Terminal"><action name="Execute"><command>xterm -fa 'DejaVu Sans Mono' -fs 12 -e tmux new-session -A -s main</command></action></item>
+    <item label="Task Manager"><action name="Execute"><command>xfce4-taskmanager</command></action></item>
+    <item label="Browser (Firefox ESR)"><action name="Execute"><command>sudo -u arman env DISPLAY=:0 firefox-esr -P m7</command></action></item>
+    <item label="Files"><action name="Execute"><command>pcmanfm-qt /home/arman</command></action></item>
+    <item label="Text editor"><action name="Execute"><command>featherpad --standalone</command></action></item>
+    <item label="On-screen keyboard"><action name="Execute"><command>matchbox-keyboard</command></action></item>
+    <item label="Wi-Fi &amp; Bluetooth Settings"><action name="Execute"><command>/sbin/m7-settings</command></action></item>
+    <separator/>
+    <menu id="system-menu"/>
+  </menu>
+</openbox_menu>

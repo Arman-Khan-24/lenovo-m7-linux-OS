@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=External Display
+Exec=/sbin/m7-pc-control --display-start
+Icon=video-display
+Terminal=false
+Categories=Utility;

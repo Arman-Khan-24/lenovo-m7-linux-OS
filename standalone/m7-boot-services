@@ -1,0 +1,31 @@
+#!/bin/sh
+# Independent boot orchestrator: desktop, WMT/Wi-Fi, Bluetooth, audio, optional SSH.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /var/log/m7-standalone /run/m7
+exec >>/var/log/m7-standalone/boot-services.log 2>&1
+date
+
+if ! pgrep -f '^/usr/bin/python3 /sbin/m7-keys$' >/dev/null; then
+ setsid /sbin/m7-keys </dev/null >/var/log/m7-standalone/keys.log 2>&1 &
+fi
+
+if ! pgrep -x Xorg >/dev/null; then
+ setsid /sbin/m7-standalone-desktop </dev/null >/var/log/m7-standalone/desktop.log 2>&1 &
+fi
+
+if [ ! -d /run/m7/wmt-attempt ]; then
+ /sbin/m7-wmt-init || echo 'm7-wmt-init failed'
+fi
+
+/sbin/m7-wifi-up || echo 'm7-wifi-up failed'
+/sbin/m7-bt-start || echo 'm7-bt-start failed'
+/sbin/m7-audio-start || echo 'm7-audio-start failed'
+
+if [ -f /etc/m7/enable-ssh ] && [ -x /usr/sbin/sshd ] && ! pgrep -x sshd >/dev/null; then
+ mkdir -p /run/sshd
+ /usr/sbin/sshd || echo 'sshd failed'
+fi
+
+printf '%s\n' 'linux-core=ready' 'display=started' 'wifi=started' 'bluetooth=started' 'audio=started' > /run/m7/readiness
+echo 'Standalone boot services complete'

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Exec=/sbin/m7-settings
+Icon=preferences-system
+Terminal=false
+StartupWMClass=m7-settings

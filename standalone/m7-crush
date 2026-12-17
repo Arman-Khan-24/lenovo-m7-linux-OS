@@ -1,0 +1,5 @@
+#!/bin/sh
+if [ "$(id -u)" = 0 ]; then
+ exec runuser -u arman -- env DISPLAY=:0 TERM=xterm-256color xterm -class Crush -T Crush -fa Monospace -fs 11 -e /usr/local/bin/crush
+fi
+exec xterm -class Crush -T Crush -fa Monospace -fs 11 -e /usr/local/bin/crush

@@ -1,0 +1,884 @@
+diff -ruN '--exclude=task-manager-resources.c' upstream/config.h src-tree/config.h
+--- upstream/config.h	1970-01-01 05:30:00.000000000 +0530
++++ src-tree/config.h	2026-11-09 00:22:25.551503189 +0530
+@@ -0,0 +1,12 @@
++#define HAVE_WNCK 1
++#define HAVE_LIBX11 1
++#define GETTEXT_PACKAGE "xfce4-taskmanager"
++#define PACKAGE_LOCALE_DIR "/usr/share/locale"
++#define VERSION_FULL "1.6.0 (application view)"
++#define COPYRIGHT_YEAR "2025"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <signal.h>
++#include <sys/types.h>
+diff -ruN '--exclude=task-manager-resources.c' upstream/src/app-manager.c src-tree/src/app-manager.c
+--- upstream/src/app-manager.c	2026-11-09 00:19:58.816178881 +0530
++++ src-tree/src/app-manager.c	2026-11-09 00:30:44.702914214 +0530
+@@ -15,6 +15,7 @@
+ #include "app-manager.h"
+ #include "task-manager.h"
+ #include <gtk/gtk.h>
++#include <gio/gdesktopappinfo.h>
+ 
+ 
+ 
+@@ -28,6 +29,7 @@
+ 	GObject parent;
+ 	/*<private>*/
+ 	GArray *apps;
++	GList *desktop_apps;
+ };
+ G_DEFINE_TYPE (XtmAppManager, xtm_app_manager, G_TYPE_OBJECT)
+ 
+@@ -35,7 +37,7 @@
+ 
+ static GPid app_get_pid (WnckApplication *application);
+ static gint app_pid_compare_fn (gconstpointer a, gconstpointer b);
+-static void apps_add_application (GArray *apps, WnckApplication *application, GPid pid);
++static void apps_add_application (XtmAppManager *manager, WnckApplication *application, GPid pid);
+ static void apps_remove_application (GArray *apps, WnckApplication *application);
+ static App *apps_lookup_pid (GArray *apps, GPid pid);
+ static App *apps_lookup_app (GArray *apps, WnckApplication *application);
+@@ -68,6 +70,8 @@
+ 		scale_factor_changed (monitor);
+ 		g_signal_connect (monitor, "notify::scale-factor", G_CALLBACK (scale_factor_changed), NULL);
+ 	}
++	wnck_screen_force_update (screen);
++	manager->desktop_apps = g_app_info_get_all ();
+ 	manager->apps = g_array_new (FALSE, FALSE, sizeof (App));
+ 	windows = wnck_screen_get_windows (screen);
+ 	for (l = windows; l != NULL; l = l->next)
+@@ -77,7 +81,7 @@
+ 			continue;
+ 
+ 		application = wnck_window_get_application (window);
+-		apps_add_application (manager->apps, application, app_get_pid (application));
++		apps_add_application (manager, application, app_get_pid (application));
+ 	}
+ 
+ 	G_DEBUG_FMT ("Initial applications: %d", manager->apps->len);
+@@ -89,7 +93,12 @@
+ static void
+ xtm_app_manager_finalize (GObject *object)
+ {
+-	g_array_free (XTM_APP_MANAGER (object)->apps, TRUE);
++    XtmAppManager *manager = XTM_APP_MANAGER (object);
++    for (guint i = 0; i < manager->apps->len; i++)
++        cairo_surface_destroy (g_array_index (manager->apps, App, i).surface);
++    g_signal_handlers_disconnect_by_data (wnck_screen_get_default (), manager);
++    g_list_free_full (manager->desktop_apps, g_object_unref);
++	g_array_free (manager->apps, TRUE);
+ 
+ 	G_OBJECT_CLASS (xtm_app_manager_parent_class)->finalize (object);
+ }
+@@ -116,19 +125,56 @@
+ 	return ((const App *)a)->pid - ((const App *)b)->pid;
+ }
+ static void
+-apps_add_application (GArray *apps, WnckApplication *application, GPid pid)
++apps_add_application (XtmAppManager *manager, WnckApplication *application, GPid pid)
+ {
+-	App app;
++	GArray *apps = manager->apps;
++	App app = { 0 };
+ 	GdkMonitor *monitor;
+ 	GdkPixbuf *pixbuf;
+ 	gint scale_factor = 1;
+ 
+-	if (apps_lookup_pid (apps, pid))
++	if (pid <= 0 || application == NULL || apps_lookup_pid (apps, pid))
+ 		return;
+ 
+ 	app.application = application;
+ 	app.pid = pid;
+ 	g_snprintf (app.name, sizeof (app.name), "%s", wnck_application_get_name (application));
++    GList *windows = wnck_application_get_windows (application);
++    const gchar *wmclass = windows ? wnck_window_get_class_group_name (windows->data) : NULL;
++    gchar procpath[64];
++    g_snprintf (procpath, sizeof procpath, "/proc/%d/exe", pid);
++    gchar *exe = g_file_read_link (procpath, NULL);
++    gchar *base = exe ? g_path_get_basename (exe) : NULL;
++    g_snprintf (app.identity, sizeof app.identity, "%s", wmclass ? wmclass : (exe ? exe : app.name));
++    GAppInfo *match = NULL;
++    for (GList *l = manager->desktop_apps; l; l = l->next)
++    {
++        GAppInfo *info = l->data;
++        if (!G_IS_DESKTOP_APP_INFO (info)) continue;
++        const gchar *cls = g_desktop_app_info_get_startup_wm_class (G_DESKTOP_APP_INFO (info));
++        if (cls && wmclass && g_ascii_strcasecmp (cls, wmclass) == 0)
++        { match = info; break; }
++        const gchar *binary = g_app_info_get_executable (info);
++        gchar *binary_base = binary ? g_path_get_basename (binary) : NULL;
++        if (!match && base && g_strcmp0 (base, binary_base) == 0 &&
++            g_strcmp0 (base, "electron") != 0 && g_strcmp0 (base, "python") != 0 &&
++            g_strcmp0 (base, "python3") != 0 && g_strcmp0 (base, "java") != 0 &&
++            g_strcmp0 (base, "wine") != 0 && g_strcmp0 (base, "env") != 0)
++            match = info;
++        g_free (binary_base);
++    }
++    if (match)
++    {
++        g_snprintf (app.name, sizeof app.name, "%s", g_app_info_get_display_name (match));
++        g_snprintf (app.identity, sizeof app.identity, "%s", g_app_info_get_id (match));
++    }
++    else if (wmclass && *wmclass)
++    {
++        g_snprintf (app.name, sizeof app.name, "%s", wmclass);
++        app.name[0] = g_ascii_toupper (app.name[0]);
++    }
++    g_free (base);
++    g_free (exe);
+ 	monitor = gdk_display_get_monitor (gdk_display_get_default (), 0);
+ 	if (monitor != NULL)
+ 		scale_factor = gdk_monitor_get_scale_factor (monitor);
+@@ -183,7 +229,7 @@
+ {
+ 	GPid pid = app_get_pid (application);
+ 	G_DEBUG_FMT ("Application opened %p %d", (void *)application, pid);
+-	apps_add_application (manager->apps, application, pid);
++	apps_add_application (manager, application, pid);
+ }
+ static void
+ application_closed (WnckScreen *screen __unused, WnckApplication *application, XtmAppManager *manager)
+diff -ruN '--exclude=task-manager-resources.c' upstream/src/app-manager.h src-tree/src/app-manager.h
+--- upstream/src/app-manager.h	2026-11-09 00:19:58.896184394 +0530
++++ src-tree/src/app-manager.h	2026-11-09 00:25:24.865162551 +0530
+@@ -19,6 +19,7 @@
+ 	WnckApplication *application;
+ 	GPid pid;
+ 	gchar name[1024];
++	gchar identity[256];
+ 	cairo_surface_t *surface;
+ };
+ #define XTM_TYPE_APP_MANAGER (xtm_app_manager_get_type ())
+diff -ruN '--exclude=task-manager-resources.c' upstream/src/process-tree-view.c src-tree/src/process-tree-view.c
+--- upstream/src/process-tree-view.c	2026-11-09 00:19:57.742771533 +0530
++++ src-tree/src/process-tree-view.c	2026-11-09 01:22:17.194074408 +0530
+@@ -57,6 +57,7 @@
+ 	XtmSettings *settings;
+ 	guint owner_uid;
+ 	gboolean show_all_processes_cached;
++	gboolean applications_cached;
+ };
+ G_DEFINE_TYPE (XtmProcessTreeView, xtm_process_tree_view, GTK_TYPE_TREE_VIEW)
+ static void xtm_process_tree_view_finalize (GObject *object);
+@@ -71,6 +72,7 @@
+ static gboolean search_func (GtkTreeModel *model, gint column, const gchar *key, GtkTreeIter *iter, gpointer user_data);
+ static void settings_changed (GObject *object, GParamSpec *pspec, XtmProcessTreeView *treeview);
+ static void expand_row (GtkTreeModel *model, GtkTreePath *path, GtkTreeIter *iter, XtmProcessTreeView *treeview);
++static void update_application_columns (XtmProcessTreeView *treeview);
+ static gboolean treeview_query_tooltip (GtkWidget *widget, gint x, gint y, gboolean keyboard_tip, GtkTooltip *tooltip, gpointer data);
+ static void
+ xtm_process_tree_view_class_init (XtmProcessTreeViewClass *klass)
+@@ -90,7 +92,8 @@
+ 	treeview->settings = xtm_settings_get_default ();
+ 	treeview->owner_uid = getuid ();
+ 	g_signal_connect (treeview->settings, "notify", G_CALLBACK (settings_changed), treeview);
+-	g_object_get (treeview->settings, "show-all-processes", &treeview->show_all_processes_cached, "process-tree", &tree, NULL);
++	g_object_get (treeview->settings, "show-all-processes", &treeview->show_all_processes_cached, "process-tree", &tree, "applications-view", &treeview->applications_cached, NULL);
++	tree = tree || treeview->applications_cached;
+ 	/* Create tree view model */
+ 	treeview->model = gtk_list_store_new (XTM_PTV_N_COLUMNS,
+ #ifdef HAVE_WNCK
+@@ -105,10 +108,10 @@
+ 		G_TYPE_STRING, /* XTM_PTV_COLUMN_VSZ_STR */
+ 		G_TYPE_UINT64, /* XTM_PTV_COLUMN_GROUP_VSZ */
+ 		G_TYPE_STRING, /* XTM_PTV_COLUMN_GROUP_VSZ_STR */
+-		G_TYPE_UINT64, /* XTM_PTV_COLUMN_RSS */
+-		G_TYPE_STRING, /* XTM_PTV_COLUMN_RSS_STR */
+-		G_TYPE_UINT64, /* XTM_PTV_COLUMN_GROUP_RSS */
+-		G_TYPE_STRING, /* XTM_PTV_COLUMN_GROUP_RSS_STR */
++		G_TYPE_UINT64, /* XTM_PTV_COLUMN_MEMORY */
++		G_TYPE_STRING, /* XTM_PTV_COLUMN_MEMORY_STR */
++		G_TYPE_UINT64, /* XTM_PTV_COLUMN_GROUP_MEMORY */
++		G_TYPE_STRING, /* XTM_PTV_COLUMN_GROUP_MEMORY_STR */
+ 		G_TYPE_UINT, /* XTM_PTV_COLUMN_UID */
+ 		G_TYPE_STRING, /* XTM_PTV_COLUMN_UID_STR */
+ 		G_TYPE_FLOAT, /* XTM_PTV_COLUMN_CPU */
+@@ -118,14 +121,15 @@
+ 		G_TYPE_INT, /* XTM_PTV_COLUMN_PRIORITY */
+ 		G_TYPE_STRING, /* XTM_PTV_COLUMN_BACKGROUND */
+ 		G_TYPE_STRING, /* XTM_PTV_COLUMN_FOREGROUND */
+-		G_TYPE_LONG /* XTM_PTV_COLUMN_TIMESTAMP */
++		G_TYPE_LONG, /* XTM_PTV_COLUMN_TIMESTAMP */
++		G_TYPE_UINT /* XTM_PTV_COLUMN_APP_PID */
+ 	);
+ 	treeview->model_filter = gtk_tree_model_filter_new (GTK_TREE_MODEL (treeview->model), NULL);
+ 	gtk_tree_model_filter_set_visible_func (GTK_TREE_MODEL_FILTER (treeview->model_filter), (GtkTreeModelFilterVisibleFunc)visible_func, treeview, NULL);
+ 
+ 	treeview->model_tree = xtm_process_tree_model_new (GTK_TREE_MODEL (treeview->model_filter));
+ 	g_object_set (treeview, "search-column", XTM_PTV_COLUMN_COMMAND, "model", tree ? treeview->model_tree : treeview->model_filter, NULL);
+-	if (tree)
++	if (tree && !treeview->applications_cached)
+ 	{
+ 		gtk_tree_view_expand_all (GTK_TREE_VIEW (treeview));
+ 		g_signal_connect (treeview->model_tree, "row-has-child-toggled", G_CALLBACK (expand_row), treeview);
+@@ -189,16 +193,16 @@
+ 	g_signal_connect (column, "clicked", G_CALLBACK (column_clicked), treeview);
+ 	gtk_tree_view_insert_column (GTK_TREE_VIEW (treeview), column, treeview->columns_positions[COLUMN_GROUP_VSZ]);
+ 	g_object_get (treeview->settings, "column-rss", &visible, NULL);
+-	column = gtk_tree_view_column_new_with_attributes (_("RSS"), cell_right_aligned, "text", XTM_PTV_COLUMN_RSS_STR, "cell-background", XTM_PTV_COLUMN_BACKGROUND, "foreground", XTM_PTV_COLUMN_FOREGROUND, NULL);
++	column = gtk_tree_view_column_new_with_attributes (_("Memory"), cell_right_aligned, "text", XTM_PTV_COLUMN_MEMORY_STR, "cell-background", XTM_PTV_COLUMN_BACKGROUND, "foreground", XTM_PTV_COLUMN_FOREGROUND, NULL);
+ 	g_object_set (column, COLUMN_PROPERTIES, NULL);
+-	g_object_set_data (G_OBJECT (column), "sort-column-id", GINT_TO_POINTER (XTM_PTV_COLUMN_RSS));
++	g_object_set_data (G_OBJECT (column), "sort-column-id", GINT_TO_POINTER (XTM_PTV_COLUMN_MEMORY));
+ 	g_object_set_data (G_OBJECT (column), "column-id", GINT_TO_POINTER (COLUMN_RSS));
+ 	g_signal_connect (column, "clicked", G_CALLBACK (column_clicked), treeview);
+ 	gtk_tree_view_insert_column (GTK_TREE_VIEW (treeview), column, treeview->columns_positions[COLUMN_RSS]);
+ 	g_object_get (treeview->settings, "column-group-rss", &visible, NULL);
+-	column = gtk_tree_view_column_new_with_attributes (_("Group RSS"), cell_right_aligned, "text", XTM_PTV_COLUMN_GROUP_RSS_STR, "cell-background", XTM_PTV_COLUMN_BACKGROUND, "foreground", XTM_PTV_COLUMN_FOREGROUND, NULL);
++	column = gtk_tree_view_column_new_with_attributes (_("Memory (total)"), cell_right_aligned, "text", XTM_PTV_COLUMN_GROUP_MEMORY_STR, "cell-background", XTM_PTV_COLUMN_BACKGROUND, "foreground", XTM_PTV_COLUMN_FOREGROUND, NULL);
+ 	g_object_set (column, COLUMN_PROPERTIES, NULL);
+-	g_object_set_data (G_OBJECT (column), "sort-column-id", GINT_TO_POINTER (XTM_PTV_COLUMN_GROUP_RSS));
++	g_object_set_data (G_OBJECT (column), "sort-column-id", GINT_TO_POINTER (XTM_PTV_COLUMN_GROUP_MEMORY));
+ 	g_object_set_data (G_OBJECT (column), "column-id", GINT_TO_POINTER (COLUMN_GROUP_RSS));
+ 	g_signal_connect (column, "clicked", G_CALLBACK (column_clicked), treeview);
+ 	gtk_tree_view_insert_column (GTK_TREE_VIEW (treeview), column, treeview->columns_positions[COLUMN_GROUP_RSS]);
+@@ -249,6 +253,7 @@
+ 	g_signal_connect (treeview, "key-press-event", G_CALLBACK (treeview_key_pressed), NULL);
+ 	g_signal_connect (treeview, "query-tooltip", G_CALLBACK (treeview_query_tooltip), NULL);
+ 	gtk_widget_set_has_tooltip (GTK_WIDGET (treeview), TRUE);
++	update_application_columns (treeview);
+ }
+ static void
+ xtm_process_tree_view_finalize (GObject *object)
+@@ -591,8 +596,9 @@
+ 
+ 	if (event->button != 3)
+ 		return FALSE;
+-	g_object_get (treeview->settings, "process-tree", &tree, NULL);
+-	model = GTK_TREE_MODEL (tree ? treeview->model_tree : treeview->model_filter);
++	g_object_get (treeview->settings, "process-tree", &tree, "applications-view", &treeview->applications_cached, NULL);
++	tree = tree || treeview->applications_cached;
++	model = gtk_tree_view_get_model (GTK_TREE_VIEW (treeview));
+ 	selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (treeview));
+ 	gtk_tree_view_get_path_at_pos (GTK_TREE_VIEW (treeview), (gint)event->x, (gint)event->y, &path, NULL, NULL, NULL);
+ 	if (path == NULL)
+@@ -727,7 +733,38 @@
+ 			match_uid = FALSE;
+ 	}
+ 
+-	return (mach_filter && match_uid);
++    guint app_pid = 0;
++    if (treeview->applications_cached)
++    {
++        gtk_tree_model_get (model, iter, XTM_PTV_COLUMN_APP_PID, &app_pid, -1);
++        /* A search matches an application as a whole. Keeping every member
++         * visible avoids showing matching subprocesses as orphan top rows. */
++        if (app_pid && treeview->cmd_filter && *treeview->cmd_filter)
++        {
++            GtkTreeIter member;
++            gchar *key = g_utf8_casefold (treeview->cmd_filter, -1);
++            mach_filter = FALSE;
++            gboolean valid = gtk_tree_model_get_iter_first (model, &member);
++            while (valid)
++            {
++                guint owner;
++                gchar *name;
++                gtk_tree_model_get (model, &member, XTM_PTV_COLUMN_APP_PID, &owner,
++                    XTM_PTV_COLUMN_COMMAND, &name, -1);
++                if (owner == app_pid && name)
++                {
++                    gchar *folded = g_utf8_casefold (name, -1);
++                    if (strstr (folded, key)) mach_filter = TRUE;
++                    g_free (folded);
++                }
++                g_free (name);
++                if (mach_filter) break;
++                valid = gtk_tree_model_iter_next (model, &member);
++            }
++            g_free (key);
++        }
++    }
++    return (mach_filter && match_uid && (!treeview->applications_cached || app_pid > 0));
+ }
+ 
+ static gboolean
+@@ -777,6 +814,7 @@
+ 		else if (!g_strcmp0 (pspec->name, "column-priority"))
+ 			column_id = COLUMN_PRIORITY;
+ 		g_object_get (object, pspec->name, &visible, NULL);
++		if (treeview->applications_cached) visible = column_id == COLUMN_RSS;
+ 		gtk_tree_view_column_set_visible (gtk_tree_view_get_column (GTK_TREE_VIEW (treeview), treeview->columns_positions[column_id]), visible);
+ 	}
+ 	else if (!g_strcmp0 (pspec->name, "show-application-icons"))
+@@ -791,12 +829,16 @@
+ 		g_object_get (object, pspec->name, &treeview->show_all_processes_cached, NULL);
+ 		gtk_tree_model_filter_refilter (GTK_TREE_MODEL_FILTER (treeview->model_filter));
+ 	}
+-	else if (!g_strcmp0 (pspec->name, "process-tree"))
++	else if (!g_strcmp0 (pspec->name, "process-tree") || !g_strcmp0 (pspec->name, "applications-view"))
+ 	{
+ 		gboolean tree;
+-		g_object_get (object, pspec->name, &tree, NULL);
++        g_object_get (object, "process-tree", &tree, "applications-view", &treeview->applications_cached, NULL);
++        tree = tree || treeview->applications_cached;
++        update_application_columns (treeview);
++        gtk_tree_model_filter_refilter (GTK_TREE_MODEL_FILTER (treeview->model_filter));
++        g_signal_handlers_disconnect_by_func (treeview->model_tree, (gpointer)G_CALLBACK (expand_row), treeview);
+ 		gtk_tree_view_set_model (GTK_TREE_VIEW (treeview), tree ? treeview->model_tree : treeview->model_filter);
+-		if (tree)
++		if (tree && !treeview->applications_cached)
+ 		{
+ 			gtk_tree_view_expand_all (GTK_TREE_VIEW (treeview));
+ 			g_signal_connect (treeview->model_tree, "row-has-child-toggled", G_CALLBACK (expand_row), treeview);
+@@ -809,6 +851,52 @@
+ }
+ 
+ static void
++update_application_columns (XtmProcessTreeView *treeview)
++{
++    GtkTreeViewColumn *memory = NULL;
++    GList *columns = gtk_tree_view_get_columns (GTK_TREE_VIEW (treeview));
++    for (GList *l = columns; l; l = l->next)
++    {
++        GtkTreeViewColumn *column = l->data;
++        gint id = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (column), "column-id"));
++        gboolean visible = id == COLUMN_COMMAND || id == COLUMN_RSS;
++        if (!treeview->applications_cached)
++        {
++            static const gchar *props[] = {NULL, "column-pid", "column-ppid", "column-state", "column-vsz", "column-group-vsz", "column-rss", "column-group-rss", "column-uid", "column-cpu", "column-group-cpu", "column-priority"};
++            if (id) g_object_get (treeview->settings, props[id], &visible, NULL);
++            if (id == COLUMN_PID) visible = TRUE;
++        }
++        gtk_tree_view_column_set_visible (column, visible);
++        if (id == COLUMN_RSS) memory = column;
++    }
++    g_list_free (columns);
++    if (!memory) return;
++    if (!gtk_tree_view_column_get_widget (memory))
++    {
++        GtkWidget *label = gtk_label_new (_("Memory"));
++        gtk_widget_set_tooltip_text (label,
++            "Shared memory is divided among processes. Refreshed every three seconds. "
++            "≥ indicates a partial total because some processes are protected.");
++        gtk_widget_show (label);
++        gtk_tree_view_column_set_widget (memory, label);
++    }
++    GList *cells = gtk_cell_layout_get_cells (GTK_CELL_LAYOUT (memory));
++    gint sort_id = treeview->applications_cached ? XTM_PTV_COLUMN_GROUP_MEMORY : XTM_PTV_COLUMN_MEMORY;
++    gtk_tree_view_column_set_attributes (memory, cells->data,
++        "text", treeview->applications_cached ? XTM_PTV_COLUMN_GROUP_MEMORY_STR : XTM_PTV_COLUMN_MEMORY_STR,
++        "cell-background", XTM_PTV_COLUMN_BACKGROUND, "foreground", XTM_PTV_COLUMN_FOREGROUND, NULL);
++    g_list_free (cells);
++    g_object_set_data (G_OBJECT (memory), "sort-column-id", GINT_TO_POINTER (sort_id));
++    gtk_tree_view_column_set_title (gtk_tree_view_get_column (GTK_TREE_VIEW (treeview), treeview->columns_positions[COLUMN_COMMAND]),
++        treeview->applications_cached ? _("Application") : _("Process"));
++    if (treeview->sort_column) gtk_tree_view_column_set_sort_indicator (treeview->sort_column, FALSE);
++    treeview->sort_column = memory;
++    gtk_tree_view_column_set_sort_indicator (memory, TRUE);
++    gtk_tree_view_column_set_sort_order (memory, GTK_SORT_DESCENDING);
++    gtk_tree_sortable_set_sort_column_id (GTK_TREE_SORTABLE (treeview->model), sort_id, GTK_SORT_DESCENDING);
++}
++
++static void
+ expand_row (GtkTreeModel *model __unused, GtkTreePath *path, GtkTreeIter *iter __unused, XtmProcessTreeView *treeview)
+ {
+ 	gtk_tree_view_expand_row (GTK_TREE_VIEW (treeview), path, FALSE);
+@@ -839,8 +927,9 @@
+ 	GtkTreeIter child_iter;
+ 	gboolean validParent;
+ 
+-	g_object_get (treeview->settings, "process-tree", &tree, NULL);
+-	model = GTK_TREE_MODEL (tree ? treeview->model_tree : treeview->model_filter);
++	g_object_get (treeview->settings, "process-tree", &tree, "applications-view", &treeview->applications_cached, NULL);
++	tree = tree || treeview->applications_cached;
++	model = gtk_tree_view_get_model (GTK_TREE_VIEW (treeview));
+ 
+ 	g_return_if_fail (model != NULL);
+ 	/* Get first row in list store */
+diff -ruN '--exclude=task-manager-resources.c' upstream/src/process-tree-view.h src-tree/src/process-tree-view.h
+--- upstream/src/process-tree-view.h	2026-11-09 00:19:57.846112004 +0530
++++ src-tree/src/process-tree-view.h	2026-11-09 01:22:17.157876053 +0530
+@@ -27,10 +27,10 @@
+ 	XTM_PTV_COLUMN_VSZ_STR,
+ 	XTM_PTV_COLUMN_GROUP_VSZ,
+ 	XTM_PTV_COLUMN_GROUP_VSZ_STR,
+-	XTM_PTV_COLUMN_RSS,
+-	XTM_PTV_COLUMN_RSS_STR,
+-	XTM_PTV_COLUMN_GROUP_RSS,
+-	XTM_PTV_COLUMN_GROUP_RSS_STR,
++	XTM_PTV_COLUMN_MEMORY,
++	XTM_PTV_COLUMN_MEMORY_STR,
++	XTM_PTV_COLUMN_GROUP_MEMORY,
++	XTM_PTV_COLUMN_GROUP_MEMORY_STR,
+ 	XTM_PTV_COLUMN_UID,
+ 	XTM_PTV_COLUMN_UID_STR,
+ 	XTM_PTV_COLUMN_CPU,
+@@ -41,6 +41,7 @@
+ 	XTM_PTV_COLUMN_BACKGROUND,
+ 	XTM_PTV_COLUMN_FOREGROUND,
+ 	XTM_PTV_COLUMN_TIMESTAMP,
++	XTM_PTV_COLUMN_APP_PID,
+ 	XTM_PTV_N_COLUMNS,
+ };
+ #define XTM_TYPE_PROCESS_TREE_VIEW (xtm_process_tree_view_get_type ())
+diff -ruN '--exclude=task-manager-resources.c' upstream/src/process-window.c src-tree/src/process-window.c
+--- upstream/src/process-window.c	2026-11-09 00:19:55.412610278 +0530
++++ src-tree/src/process-window.c	2026-11-09 00:25:24.864885131 +0530
+@@ -300,6 +300,9 @@
+ 	else
+ #endif
+ 		gtk_widget_hide (button);
++	g_object_bind_property (window->settings, "applications-view",
++        gtk_builder_get_object (window->builder, "applications-view"), "active",
++        G_BINDING_BIDIRECTIONAL | G_BINDING_SYNC_CREATE);
+ 	window->filter_searchbar = GTK_WIDGET (gtk_builder_get_object (window->builder, "filter-searchbar"));
+ 	{
+ 		GtkWidget *toolitem;
+diff -ruN '--exclude=task-manager-resources.c' upstream/src/process-window.ui src-tree/src/process-window.ui
+--- upstream/src/process-window.ui	2026-11-09 00:20:20.284290499 +0530
++++ src-tree/src/process-window.ui	2026-11-09 00:25:24.864265925 +0530
+@@ -37,6 +37,18 @@
+               </object>
+             </child>
+             <child>
++              <object class="GtkToolItem">
++                <property name="visible">True</property>
++                <child>
++                  <object class="GtkCheckButton" id="applications-view">
++                    <property name="visible">True</property>
++                    <property name="label">Applications</property>
++                    <property name="tooltip_text">Group open applications. Expand a row for its processes, or uncheck to see all detailed processes.</property>
++                  </object>
++                </child>
++              </object>
++            </child>
++            <child>
+               <object class="GtkToolItem" id="filter-toolitem">
+                 <property name="use_action_appearance">False</property>
+                 <property name="visible">True</property>
+diff -ruN '--exclude=task-manager-resources.c' upstream/src/settings-dialog.ui src-tree/src/settings-dialog.ui
+--- upstream/src/settings-dialog.ui	2026-11-09 00:20:21.571041669 +0530
++++ src-tree/src/settings-dialog.ui	2026-11-09 00:25:24.877552563 +0530
+@@ -426,7 +426,7 @@
+                 </child>
+                 <child>
+                   <object class="GtkCheckButton" id="rbytes">
+-                    <property name="label" translatable="yes">Resident Bytes</property>
++                    <property name="label" translatable="yes">Memory</property>
+                     <property name="visible">True</property>
+                     <property name="can_focus">True</property>
+                     <property name="receives_default">False</property>
+@@ -440,7 +440,7 @@
+                 </child>
+                 <child>
+                   <object class="GtkCheckButton" id="group-rbytes">
+-                    <property name="label" translatable="yes">Group Resident Bytes</property>
++                    <property name="label" translatable="yes">Memory (total)</property>
+                     <property name="visible">True</property>
+                     <property name="can_focus">True</property>
+                     <property name="receives_default">False</property>
+diff -ruN '--exclude=task-manager-resources.c' upstream/src/settings.c src-tree/src/settings.c
+--- upstream/src/settings.c	2026-11-09 00:19:58.352813614 +0530
++++ src-tree/src/settings.c	2026-11-09 00:25:24.863350909 +0530
+@@ -46,6 +46,7 @@
+ 	PROP_SORT_TYPE,
+ 	PROP_HANDLE_POSITION,
+ 	PROP_PROCESS_TREE,
++	PROP_APPLICATIONS_VIEW,
+ 	N_PROPS,
+ };
+ typedef struct _XtmSettingsClass XtmSettingsClass;
+@@ -115,6 +116,8 @@
+ 		g_param_spec_uint ("sort-column-id", "SortColumn", "Sort by column id", 0, G_MAXUINT, 0, G_PARAM_READWRITE));
+ 	g_object_class_install_property (class, PROP_SORT_TYPE,
+ 		g_param_spec_uint ("sort-type", "SortType", "Sort type (asc/dsc)", 0, 1, 0, G_PARAM_READWRITE));
++	g_object_class_install_property (class, PROP_APPLICATIONS_VIEW,
++        g_param_spec_boolean ("applications-view", "ApplicationsView", "Group open applications", TRUE, G_PARAM_READWRITE));
+ 	g_object_class_install_property (class, PROP_PROCESS_TREE,
+ 		g_param_spec_boolean ("process-tree", "ProcessTreeView", "Process tree", FALSE, G_PARAM_READWRITE));
+ }
+@@ -170,6 +173,8 @@
+ #endif
+ 	xfconf_g_property_bind (channel, SETTING_PROMPT_TERMINATE_TASK, G_TYPE_BOOLEAN,
+ 		G_OBJECT (settings), "prompt-terminate-task");
++	xfconf_g_property_bind (channel, "/interface/applications-view", G_TYPE_BOOLEAN,
++        G_OBJECT (settings), "applications-view");
+ 	/* interface settings */
+ 	xfconf_g_property_bind (channel, SETTING_SHOW_ALL_PROCESSES, G_TYPE_BOOLEAN,
+ 		G_OBJECT (settings), "show-all-processes");
+diff -ruN '--exclude=task-manager-resources.c' upstream/src/task-manager-linux.c src-tree/src/task-manager-linux.c
+--- upstream/src/task-manager-linux.c	2026-11-09 00:19:58.722839114 +0530
++++ src-tree/src/task-manager-linux.c	2026-11-09 01:22:17.040729738 +0530
+@@ -12,10 +12,48 @@
+ #include "config.h"
+ #endif
+ #include "task-manager.h"
++#include <errno.h>
+ 
+ static gushort _cpu_count = 0;
+ static gulong jiffies_total_delta = 0;
+ 
++static gboolean
++read_proportional_memory (FILE *file, guint64 *bytes)
++{
++	gchar line[256];
++	while (fgets (line, sizeof line, file))
++	{
++		if (!g_str_has_prefix (line, "Pss:"))
++			continue;
++		gchar *value = line + 4, *end;
++		while (g_ascii_isspace (*value)) value++;
++		if (!g_ascii_isdigit (*value)) return FALSE;
++		errno = 0;
++		guint64 kib = g_ascii_strtoull (value, &end, 10);
++		if (errno == ERANGE || kib > G_MAXUINT64 / 1024) return FALSE;
++		while (g_ascii_isspace (*end)) end++;
++		if (strncmp (end, "kB", 2) != 0) return FALSE;
++		end += 2;
++		while (g_ascii_isspace (*end)) end++;
++		if (*end) return FALSE;
++		*bytes = kib * 1024;
++		return TRUE;
++	}
++	return FALSE;
++}
++
++gboolean
++get_proportional_memory (GPid pid, guint64 *bytes)
++{
++	gchar path[64];
++	g_snprintf (path, sizeof path, "/proc/%d/smaps_rollup", pid);
++	FILE *file = fopen (path, "r");
++	if (!file) return FALSE;
++	gboolean valid = read_proportional_memory (file, bytes);
++	fclose (file);
++	return valid;
++}
++
+ gboolean
+ get_memory_usage (guint64 *memory_total, guint64 *memory_available, guint64 *memory_free, guint64 *memory_cache, guint64 *memory_buffers, guint64 *swap_total, guint64 *swap_free)
+ {
+diff -ruN '--exclude=task-manager-resources.c' upstream/src/task-manager.c src-tree/src/task-manager.c
+--- upstream/src/task-manager.c	2026-11-09 00:19:58.549493835 +0530
++++ src-tree/src/task-manager.c	2026-11-09 01:24:19.641644438 +0530
+@@ -32,6 +32,7 @@
+ static gboolean model_update_forced = FALSE;
+ static gboolean more_precision;
+ static gboolean full_cmdline;
++static gboolean applications_view;
+ typedef struct _XtmTaskManagerClass XtmTaskManagerClass;
+ struct _XtmTaskManagerClass
+ {
+@@ -46,6 +47,7 @@
+ #endif
+ 	GtkTreeModel *model;
+ 	GArray *tasks;
++	gint64 pss_sampled_at;
+ 	gushort cpu_count;
+ 	gfloat cpu_user;
+ 	gfloat cpu_system;
+@@ -87,9 +89,10 @@
+ 	/* Listen to settings changes and force an update on the whole model */
+ 	settings = xtm_settings_get_default ();
+ 	g_object_get (settings, "more-precision", &more_precision, NULL);
+-	g_object_get (settings, "full-command-line", &full_cmdline, NULL);
++	g_object_get (settings, "full-command-line", &full_cmdline, "applications-view", &applications_view, NULL);
+ 	g_signal_connect (settings, "notify::more-precision", G_CALLBACK (setting_changed), manager);
+ 	g_signal_connect (settings, "notify::full-command-line", G_CALLBACK (setting_changed), manager);
++	g_signal_connect (settings, "notify::applications-view", G_CALLBACK (setting_changed), manager);
+ }
+ static void
+ xtm_task_manager_finalize (GObject *object)
+@@ -110,7 +113,7 @@
+ setting_changed (GObject *object, GParamSpec *pspec __unused, XtmTaskManager *manager __unused)
+ {
+ 	g_object_get (object, "more-precision", &more_precision, NULL);
+-	g_object_get (object, "full-command-line", &full_cmdline, NULL);
++	g_object_get (object, "full-command-line", &full_cmdline, "applications-view", &applications_view, NULL);
+ 	model_update_forced = TRUE;
+ }
+ 
+@@ -213,25 +216,36 @@
+ {
+ 	gtk_list_store_remove (GTK_LIST_STORE (model), iter);
+ }
++
++static gchar *
++format_proportional_memory (guint64 bytes, gboolean valid)
++{
++	if (!valid && bytes == 0) return g_strdup ("—");
++	gchar *size = g_format_size_full (bytes, G_FORMAT_SIZE_IEC_UNITS);
++	if (valid) return size;
++	gchar *partial = g_strdup_printf ("≥ %s", size);
++	g_free (size);
++	return partial;
++}
+ static void
+ model_update_tree_iter (XtmTaskManager *manager, GtkTreeIter *iter, glong timestamp, gboolean update_cmd_line, Task *task)
+ {
+ 	GtkTreeModel *model = manager->model;
+-	gchar *vsz, *rss, cpu[16];
+-	gchar *group_vsz, *group_rss, group_cpu[16];
++	gchar *vsz, *memory, cpu[16];
++	gchar *group_vsz, *group_memory, group_cpu[16];
+ 	gchar value[14];
+ 	glong old_timestamp;
+ 	gchar *old_state = NULL;
+ 	gchar *background = NULL;
+ 	gchar *foreground = NULL;
+ #ifdef HAVE_WNCK
+-	App *app = manager->app_manager != NULL ? xtm_app_manager_get_app_from_pid (manager->app_manager, task->pid) : NULL;
++	App *app = manager->app_manager != NULL ? xtm_app_manager_get_app_from_pid (manager->app_manager, applications_view && task->app_pid ? task->app_pid : task->pid) : NULL;
+ 	cairo_surface_t *surface = NULL;
+ #endif
+ 	vsz = g_format_size_full (task->vsz, G_FORMAT_SIZE_IEC_UNITS);
+-	rss = g_format_size_full (task->rss, G_FORMAT_SIZE_IEC_UNITS);
++	memory = format_proportional_memory (task->pss, task->pss_valid);
+ 	group_vsz = g_format_size_full (task->group_vsz, G_FORMAT_SIZE_IEC_UNITS);
+-	group_rss = g_format_size_full (task->group_rss, G_FORMAT_SIZE_IEC_UNITS);
++	group_memory = format_proportional_memory (task->group_pss, task->group_pss_valid);
+ 
+ 	g_snprintf (value, sizeof (value), (more_precision) ? "%.2f" : "%.0f", (task->cpu_user + task->cpu_system));
+ 	g_snprintf (cpu, sizeof (cpu), _("%s%%"), value);
+@@ -250,9 +264,9 @@
+ #ifdef HAVE_WNCK
+ 	if (surface != NULL)
+ 		cairo_surface_destroy (surface);
+-	else if (app != NULL)
++	if (app != NULL)
+ 		gtk_list_store_set (GTK_LIST_STORE (model), iter, XTM_PTV_COLUMN_ICON, app->surface, -1);
+-	if (app != NULL && full_cmdline == FALSE)
++	if (app != NULL && full_cmdline == FALSE && (!applications_view || task->app_pid == task->pid))
+ 	{
+ 		gchar *cmdline = g_strdup (app->name);
+ 		gtk_list_store_set (GTK_LIST_STORE (model), iter, XTM_PTV_COLUMN_COMMAND, cmdline, -1);
+@@ -263,7 +277,7 @@
+ 	if (update_cmd_line)
+ #endif
+ 	{
+-		gchar *cmdline = pretty_cmdline (task->cmdline, task->name);
++		gchar *cmdline = full_cmdline ? pretty_cmdline (task->cmdline, task->name) : g_strdup (task->name);
+ 		gtk_list_store_set (GTK_LIST_STORE (model), iter, XTM_PTV_COLUMN_COMMAND, cmdline, -1);
+ 		g_free (cmdline);
+ 	}
+@@ -291,17 +305,18 @@
+ 		foreground = NULL;
+ 	}
+ 	gtk_list_store_set (GTK_LIST_STORE (model), iter,
++		XTM_PTV_COLUMN_APP_PID, task->app_pid,
+ 		XTM_PTV_COLUMN_COMMAND_RAW, task->cmdline,
+-		XTM_PTV_COLUMN_PPID, task->ppid,
++		XTM_PTV_COLUMN_PPID, applications_view ? (task->app_pid == task->pid ? 0 : task->app_pid) : task->ppid,
+ 		XTM_PTV_COLUMN_STATE, task->state,
+ 		XTM_PTV_COLUMN_VSZ, task->vsz,
+ 		XTM_PTV_COLUMN_VSZ_STR, vsz,
+ 		XTM_PTV_COLUMN_GROUP_VSZ, task->group_vsz,
+ 		XTM_PTV_COLUMN_GROUP_VSZ_STR, group_vsz,
+-		XTM_PTV_COLUMN_RSS, task->rss,
+-		XTM_PTV_COLUMN_RSS_STR, rss,
+-		XTM_PTV_COLUMN_GROUP_RSS, task->group_rss,
+-		XTM_PTV_COLUMN_GROUP_RSS_STR, group_rss,
++		XTM_PTV_COLUMN_MEMORY, task->pss,
++		XTM_PTV_COLUMN_MEMORY_STR, memory,
++		XTM_PTV_COLUMN_GROUP_MEMORY, task->group_pss,
++		XTM_PTV_COLUMN_GROUP_MEMORY_STR, group_memory,
+ 		XTM_PTV_COLUMN_CPU, (task->cpu_user + task->cpu_system),
+ 		XTM_PTV_COLUMN_CPU_STR, cpu,
+ 		XTM_PTV_COLUMN_GROUP_CPU, (task->group_cpu_user + task->group_cpu_system),
+@@ -315,9 +330,9 @@
+ 	g_free (foreground);
+ 	g_free (old_state);
+ 	g_free (vsz);
+-	g_free (rss);
++	g_free (memory);
+ 	g_free (group_vsz);
+-	g_free (group_rss);
++	g_free (group_memory);
+ }
+ 
+ static gboolean
+@@ -409,7 +424,8 @@
+ 	task->group_cpu_system = task->cpu_system;
+ 	task->group_cpu_user = task->cpu_user;
+ 	task->group_vsz = task->vsz;
+-	task->group_rss = task->rss;
++	task->group_pss = task->pss;
++	task->group_pss_valid = task->pss_valid;
+ 	for (guint i = 0; i < task_list->len; ++i)
+ 	{
+ 		Task *child_task = &g_array_index (task_list, Task, i);
+@@ -421,7 +437,8 @@
+ 		task->group_cpu_system += child_task->group_cpu_system;
+ 		task->group_cpu_user += child_task->group_cpu_user;
+ 		task->group_vsz += child_task->group_vsz;
+-		task->group_rss += child_task->group_rss;
++		task->group_pss += child_task->group_pss;
++		task->group_pss_valid = task->group_pss_valid && child_task->group_pss_valid;
+ 	}
+ }
+ static void
+@@ -433,7 +450,6 @@
+ 		task->group_cpu_system = -1;
+ 		task->group_cpu_user = -1;
+ 		task->group_vsz = -1;
+-		task->group_rss = -1;
+ 	}
+ 
+ 	for (guint i = 0; i < task_list->len; ++i)
+@@ -442,6 +458,113 @@
+ 		xtm_task_manager_task_aggregate_children (task, task_list);
+ 	}
+ }
++
++/* Associate descendants with the nearest window application. Each process has
++ * exactly one owner, including when several instances share one desktop identity.
++ * Keep the real PPID untouched so the detailed process view is still accurate. */
++static void
++xtm_task_manager_group_applications (GArray *array)
++{
++    for (guint i = 0; i < array->len; i++)
++    {
++        Task *task = &g_array_index (array, Task, i);
++        if (!task->app_pid)
++        {
++            Task *parent = task;
++            for (guint depth = 0; depth < array->len; depth++)
++            {
++                if (!task_list_find_for_pid (array, parent->ppid, &parent, NULL)) break;
++                if (parent->uid != task->uid) break;
++                if (parent->app_pid) { task->app_pid = parent->app_pid; break; }
++            }
++        }
++    }
++    for (guint i = 0; i < array->len; i++)
++    {
++        Task *task = &g_array_index (array, Task, i);
++        task->group_pss = task->pss;
++        task->group_pss_valid = task->pss_valid;
++        task->group_vsz = task->vsz;
++        task->group_cpu_user = task->cpu_user;
++        task->group_cpu_system = task->cpu_system;
++    }
++    for (guint i = 0; i < array->len; i++)
++    {
++        Task *task = &g_array_index (array, Task, i), *owner;
++        if (task->app_pid && task->app_pid != task->pid &&
++            task_list_find_for_pid (array, task->app_pid, &owner, NULL))
++        {
++            owner->group_pss += task->pss;
++            owner->group_pss_valid = owner->group_pss_valid && task->pss_valid;
++            owner->group_vsz += task->vsz;
++            owner->group_cpu_user += task->cpu_user;
++            owner->group_cpu_system += task->cpu_system;
++        }
++    }
++}
++
++static void
++xtm_task_manager_assign_applications (XtmTaskManager *manager, GArray *array)
++{
++#ifdef HAVE_WNCK
++    GHashTable *owners = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++    for (guint i = 0; i < array->len; i++)
++    {
++        Task *task = &g_array_index (array, Task, i);
++        task->app_pid = 0;
++        App *app = manager->app_manager ? xtm_app_manager_get_app_from_pid (manager->app_manager, task->pid) : NULL;
++        if (!app) continue;
++        gboolean normal_window = FALSE;
++        for (GList *w = wnck_application_get_windows (app->application); w; w = w->next)
++            if (wnck_window_get_window_type (w->data) == WNCK_WINDOW_NORMAL)
++                normal_window = TRUE;
++        if (!normal_window) continue;
++        gchar *key = g_strdup_printf ("%u:%s", task->uid, app->identity);
++        GPid owner = GPOINTER_TO_INT (g_hash_table_lookup (owners, key));
++        if (!owner)
++        {
++            owner = task->pid;
++            g_hash_table_insert (owners, g_strdup (key), GINT_TO_POINTER (owner));
++        }
++        task->app_pid = owner;
++        g_free (key);
++    }
++    g_hash_table_destroy (owners);
++#endif
++    xtm_task_manager_group_applications (array);
++}
++
++/* Reading smaps walks page tables. Cache proportional memory between three-second
++ * samples, while the existing CPU/process refresh remains at one second. New
++ * processes are sampled immediately. Unreadable memory is never replaced by RSS. */
++static void
++xtm_task_manager_sample_proportional_memory (XtmTaskManager *manager, GArray *array)
++{
++	gint64 now = g_get_monotonic_time ();
++	gboolean resample = now - manager->pss_sampled_at >= 3 * G_USEC_PER_SEC;
++	for (guint i = 0; i < array->len; i++)
++	{
++		Task *task = &g_array_index (array, Task, i), *previous = NULL;
++		if (!task->rss)
++		{
++			task->pss = 0;
++			task->pss_valid = TRUE;
++		}
++		else if (!resample && task_list_find_for_pid (manager->tasks, task->pid, &previous, NULL)
++			&& previous->uid == task->uid && previous->rss)
++		{
++			task->pss = previous->pss;
++			task->pss_valid = previous->pss_valid;
++		}
++		else
++		{
++			task->pss = 0;
++			task->pss_valid = get_proportional_memory (task->pid, &task->pss);
++		}
++	}
++	if (resample) manager->pss_sampled_at = now;
++}
++
+ void
+ xtm_task_manager_update_model (XtmTaskManager *manager)
+ {
+@@ -459,7 +582,9 @@
+ 	/* Retrieve new task list */
+ 	array = g_array_new (FALSE, FALSE, sizeof (Task));
+ 	get_task_list (array);
+-	xtm_task_manager_aggregate_children (array);
++	xtm_task_manager_sample_proportional_memory (manager, array);
++	if (applications_view) xtm_task_manager_assign_applications (manager, array);
++	else xtm_task_manager_aggregate_children (array);
+ 	/* Remove terminated tasks, mark to remove, update existing. */
+ 	valid = gtk_tree_model_get_iter_first (manager->model, &iter);
+ 	while (valid)
+diff -ruN '--exclude=task-manager-resources.c' upstream/src/task-manager.h src-tree/src/task-manager.h
+--- upstream/src/task-manager.h	2026-11-09 00:19:58.642833601 +0530
++++ src-tree/src/task-manager.h	2026-11-09 01:24:19.541891794 +0530
+@@ -29,6 +29,7 @@
+ 	guint uid;
+ 	GPid pid;
+ 	GPid ppid;
++	GPid app_pid; /* Representative PID; zero for unassociated background processes. */
+ 	gchar name[256];
+ 	gchar cmdline[1024];
+ 	gchar state[16];
+@@ -36,13 +37,16 @@
+ 	gfloat cpu_system;
+ 	guint64 vsz;
+ 	guint64 rss;
++	guint64 pss; /* Physical memory apportioned across processes sharing pages. */
++	gboolean pss_valid;
+ 	gint prio;
+ 
+ 	// Aggregated values
+ 	gfloat group_cpu_user;
+ 	gfloat group_cpu_system;
+ 	guint64 group_vsz;
+-	guint64 group_rss;
++	guint64 group_pss;
++	gboolean group_pss_valid;
+ };
+ 
+ /**
+@@ -53,6 +57,7 @@
+ gboolean get_memory_usage (guint64 *memory_total, guint64 *memory_available, guint64 *memory_free, guint64 *memory_cache, guint64 *memory_buffers, guint64 *swap_total, guint64 *swap_free);
+ gboolean get_cpu_usage (gushort *cpu_count, gfloat *cpu_user, gfloat *cpu_system);
+ gboolean get_task_list (GArray *task_list);
++gboolean get_proportional_memory (GPid pid, guint64 *bytes);
+ gboolean pid_is_sleeping (GPid pid);
+ 
+ /**

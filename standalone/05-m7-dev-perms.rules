@@ -1,0 +1,1 @@
+KERNEL=="null|zero|full|random|urandom|tty|ptmx", MODE="0666"

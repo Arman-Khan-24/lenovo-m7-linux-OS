@@ -5,3 +5,19 @@ halium-tmp/
 halium-libs/
 examples/qt/m7-launcher
 examples/qt/*.moc
+
+# Generated tablet development artifacts
+__pycache__/
+*.py[cod]
+/standalone/taskmanager/build/
+/standalone/taskmanager/src-tree/src/task-manager-resources.c
+
+# Device credentials and pairing material belong outside the repository
+.env
+.env.*
+*.pem
+*.key
+**/wpa-standalone.conf
+**/pc-control.json
+**/authorized_keys
+**/known_hosts

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Start standalone MediaTek Bluetooth compatibility stack and HID host.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /var/log/m7-standalone /dev/socket /data/misc/bluedroid /data/vendor/bluetooth
+[ -c /dev/stpbt ] || { echo '/dev/stpbt absent'; exit 1; }
+
+if ! pgrep -f '^/system/bin/hwservicemanager' >/dev/null; then
+ setsid /system/bin/hwservicemanager </dev/null >/var/log/m7-standalone/hwsm.log 2>&1 &
+ sleep 0.5
+fi
+if ! pgrep -f 'android.hardware.bluetooth@1.0-service-mediatek' >/dev/null; then
+ setsid /vendor/bin/hw/android.hardware.bluetooth@1.0-service-mediatek </dev/null >/var/log/m7-standalone/bt-hal.log 2>&1 &
+ sleep 0.5
+fi
+if ! pgrep -x m7-bt-host >/dev/null; then
+ peer=
+ [ ! -f /etc/m7/keyboard-peer ] || peer=$(cat /etc/m7/keyboard-peer)
+ [ -n "$peer" ] || { echo 'Missing /etc/m7/keyboard-peer'; exit 1; }
+ setsid /sbin/m7-bt-host "$peer" </dev/null >/var/log/m7-standalone/bt-host.log 2>&1 &
+fi

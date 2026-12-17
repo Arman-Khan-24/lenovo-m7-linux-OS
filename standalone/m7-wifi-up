@@ -1,0 +1,21 @@
+#!/bin/sh
+# Bring up calibrated wlan0 with wpa_supplicant and background DHCP renewal.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /var/log/m7-standalone /run/wpa_supplicant /run/m7
+[ -d /sys/class/net/wlan0 ] || { echo 'wlan0 absent'; exit 1; }
+[ -f /etc/m7/wpa-standalone.conf ] || { echo 'Missing /etc/m7/wpa-standalone.conf'; exit 1; }
+
+ip link set wlan0 up
+echo ',CAM 1' > /proc/net/wlan/setCAM 2>/dev/null || :
+
+if ! pgrep -x wpa_supplicant >/dev/null; then
+ rm -f /run/wpa_supplicant/wlan0
+ wpa_supplicant -B -i wlan0 -D nl80211 -c /etc/m7/wpa-standalone.conf -f /var/log/m7-standalone/wpa.log
+ sleep 1
+fi
+wpa_cli -p /run/wpa_supplicant -i wlan0 scan >/dev/null 2>&1 || :
+
+if ! pgrep -x udhcpc >/dev/null; then
+ /bin/busybox udhcpc -i wlan0 -p /run/m7/udhcpc.pid -s /sbin/m7-dhcp-hook -t 5 -T 3 -b >>/var/log/m7-standalone/dhcp.log 2>&1 &
+fi

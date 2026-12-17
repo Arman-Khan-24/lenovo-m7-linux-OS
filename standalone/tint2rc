@@ -1,0 +1,111 @@
+# XFCE-style single bottom panel for the physical tablet.
+panel_items = PLTSEEEEECP
+panel_size = 100% 38
+panel_position = bottom center horizontal
+panel_padding = 4 2 4
+panel_background_id = 1
+panel_layer = top
+strut_policy = follow_size
+wm_menu = 1
+rounded = 0
+border_width = 0
+background_color = #101010 100
+
+button = new
+button_icon = /usr/share/icons/Adwaita/24x24/places/start-here.png
+button_text = Applications
+button_font = DejaVu Sans Bold 10
+button_font_color = #ffffff 100
+button_padding = 6 0 5
+button_max_icon_size = 22
+button_lclick_command = xdotool key super+space
+button_tooltip = Open applications menu
+
+launcher_padding = 4 0 5
+launcher_icon_size = 24
+launcher_icon_theme = Adwaita
+launcher_item_app = /etc/m7/applications/terminal.desktop
+launcher_item_app = /etc/m7/applications/files.desktop
+launcher_item_app = /etc/m7/applications/browser.desktop
+launcher_item_app = /etc/m7/applications/keyboard.desktop
+taskbar_mode = single_desktop
+taskbar_padding = 4 0 4
+task_text = 1
+task_icon = 1
+task_font = DejaVu Sans 10
+task_font_color = #bbbbbb 100
+task_active_font_color = #ffffff 100
+task_maximum_size = 180 32
+task_padding = 6 2 4
+task_icon_size = 20
+mouse_left = toggle_iconify
+mouse_middle = close
+mouse_right = toggle
+systray_padding = 3 0 3
+systray_icon_size = 20
+
+execp = new
+execp_command = /sbin/m7-settings --status speed
+execp_interval = 5
+execp_font = DejaVu Sans 9
+execp_font_color = #eeeeee 100
+execp_padding = 5 0 3
+execp_lclick_command = /sbin/m7-settings --tab wifi
+
+execp = new
+execp_command = /sbin/m7-settings --status wifi
+execp_interval = 10
+execp_has_icon = 1
+execp_icon_w = 20
+execp_icon_h = 20
+execp_padding = 6 0 0
+execp_lclick_command = /sbin/m7-settings --tab wifi
+
+execp = new
+execp_command = /sbin/m7-settings --status bluetooth
+execp_interval = 10
+execp_has_icon = 1
+execp_icon_w = 20
+execp_icon_h = 20
+execp_padding = 6 0 0
+execp_lclick_command = /sbin/m7-settings --tab bluetooth
+
+execp = new
+execp_command = /sbin/m7-settings --status volume
+execp_interval = 5
+execp_has_icon = 1
+execp_icon_w = 20
+execp_icon_h = 20
+execp_font = DejaVu Sans 10
+execp_font_color = #eeeeee 100
+execp_padding = 5 0 3
+execp_lclick_command = /sbin/m7-settings --tab system
+
+execp = new
+execp_command = /sbin/m7-settings --status battery
+execp_interval = 15
+execp_has_icon = 1
+execp_icon_w = 20
+execp_icon_h = 20
+execp_font = DejaVu Sans Bold 10
+execp_font_color = #eeeeee 100
+execp_padding = 5 0 3
+execp_lclick_command = /sbin/m7-settings --tab system
+
+time1_format = %H:%M
+time1_font = DejaVu Sans Bold 11
+time2_format = %a %d %b
+time2_font = DejaVu Sans 8
+clock_font_color = #eeeeee 100
+clock_padding = 7 0
+clock_tooltip = %A, %d %B %Y — %Z
+clock_lclick_command = /sbin/m7-settings --tab system
+
+button = new
+button_icon = /usr/share/icons/Adwaita/24x24/actions/system-shutdown-symbolic.symbolic.png
+button_max_icon_size = 20
+button_padding = 7 0 0
+button_lclick_command = /sbin/m7-settings --tab system
+button_tooltip = Sound, battery and power
+tooltip = 1
+tooltip_font = DejaVu Sans 10

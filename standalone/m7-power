@@ -1,0 +1,28 @@
+#!/bin/sh
+# Cleanly stop userspace and ask m7-init (PID 1) to poweroff, reboot, or enter bootloader.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+action=${1:-}
+case "$action" in
+ poweroff|reboot|bootloader) ;;
+ *) echo "Usage: $0 {poweroff|reboot|bootloader}" >&2; exit 64;;
+esac
+
+# Terminate GUI and user processes cleanly first so storage flushes cleanly.
+pkill -TERM -u arman 2>/dev/null || :
+pkill -TERM openbox 2>/dev/null || :
+pkill -TERM Xorg 2>/dev/null || :
+pkill -TERM m7-audio-hal 2>/dev/null || :
+pkill -TERM pulseaudio 2>/dev/null || :
+pkill -TERM wpa_supplicant 2>/dev/null || :
+pkill -TERM udhcpc 2>/dev/null || :
+pkill -TERM m7-bt-host 2>/dev/null || :
+sleep 1
+sync
+mount -o remount,ro / 2>/dev/null || :
+
+case "$action" in
+ poweroff) kill -TERM 1;;
+ reboot) kill -USR1 1;;
+ bootloader) exec /sbin/m7-reboot-bootloader;;
+esac

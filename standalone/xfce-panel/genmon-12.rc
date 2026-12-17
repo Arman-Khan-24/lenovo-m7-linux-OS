@@ -1,0 +1,6 @@
+Command=/sbin/m7-settings --panel battery
+UseLabel=0
+Text=
+UpdatePeriod=15000
+Font=Sans 10
+SingleRow=1

@@ -1,0 +1,50 @@
+#!/bin/busybox sh
+# Physical USB debug console only. No IP service, mass storage, block mount or partition write.
+set -eu
+BB=/bin/busybox
+export PATH=/bin:/sbin
+$BB mkdir -p /run/m7
+exec >>/run/m7/usb-console.log 2>&1
+fail() { echo "USB CONSOLE FAILED: $*"; exit 1; }
+$BB mkdir -p /run/config
+[ -d /run/config/usb_gadget ] || $BB mount -t configfs none /run/config || fail 'configfs mount'
+g=/run/config/usb_gadget/m7linux
+if [ ! -d "$g" ]; then
+ $BB mkdir "$g" || fail 'gadget creation'
+ printf '0x1d6b\n' > "$g/idVendor"
+ printf '0x0104\n' > "$g/idProduct"
+ printf '0x0200\n' > "$g/bcdUSB"
+ printf '0x0100\n' > "$g/bcdDevice"
+ $BB mkdir -p "$g/strings/0x409" "$g/configs/c.1/strings/0x409"
+ printf 'M7LINUXDIAG\n' > "$g/strings/0x409/serialnumber"
+ printf 'M7 Linux prototype\n' > "$g/strings/0x409/manufacturer"
+ printf 'M7 Linux diagnostic console\n' > "$g/strings/0x409/product"
+ printf 'USB serial only\n' > "$g/configs/c.1/strings/0x409/configuration"
+ printf '100\n' > "$g/configs/c.1/MaxPower"
+ $BB mkdir "$g/functions/acm.usb0" || fail 'ACM function unavailable'
+ $BB ln -s "$g/functions/acm.usb0" "$g/configs/c.1/acm.usb0"
+ udc=
+ for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  for p in /sys/class/udc/*; do
+   [ -d "$p" ] || continue
+   [ -z "$udc" ] || fail 'multiple UDCs; refusing to guess'
+   udc=${p##*/}
+  done
+  [ -n "$udc" ] && break
+  $BB sleep 1
+ done
+ [ -n "$udc" ] || fail 'no USB device controller'
+ printf '%s\n' "$udc" > "$g/UDC" || fail 'UDC binding'
+ for attempt in 1 2 3 4 5; do
+  $BB mdev -s
+  [ -c /dev/ttyGS0 ] && break
+  $BB sleep 1
+ done
+fi
+[ -c /dev/ttyGS0 ] || fail 'ttyGS0 absent'
+echo "ACM ready on /dev/ttyGS0; entering supervised console loop"
+while :; do
+ echo "USB shell session waiting"
+ $BB setsid /bin/busybox sh /run/m7/usb-session || :
+ $BB sleep 1
+done

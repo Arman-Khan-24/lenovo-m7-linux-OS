@@ -1,0 +1,278 @@
+#!/usr/bin/python3
+"""Standalone settings backend and panel controls for the Lenovo M7."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import json
+import html
+
+WPA_CTRL = '/run/wpa_supplicant'
+WPA_CONF = Path('/etc/m7/wpa-standalone.conf')
+BT_PEER = Path('/etc/m7/keyboard-peer')
+BT_BDADDR = Path('/etc/m7/bdaddr')
+BT_LOG = Path('/var/log/m7-standalone/bt-host.log')
+LOCK_FILE = Path('/run/m7/settings.pid')
+
+PULSE = ['env', 'PULSE_SERVER=unix:/run/m7pulse/native', 'pactl']
+
+
+def battery_info():
+    base = Path('/sys/class/power_supply/battery')
+    try:
+        return int((base / 'capacity').read_text()), (base / 'status').read_text().strip()
+    except (OSError, ValueError):
+        return None, 'Unavailable'
+
+
+def volume_info():
+    rc, out = run_cmd(PULSE + ['get-sink-volume', 'm7'], timeout=2)
+    match = re.search(r'(\d+)%', out)
+    if rc or not match:
+        return None, False
+    _, mute = run_cmd(PULSE + ['get-sink-mute', 'm7'], timeout=2)
+    return int(match[1]), 'yes' in mute
+
+
+def change_volume(direction):
+    volume, muted = volume_info()
+    if volume is None:
+        return 1
+    if direction == 'mute':
+        args = ['set-sink-mute', 'm7', '0' if muted else '1']
+    else:
+        target = min(100, max(0, volume + (5 if direction == 'up' else -5)))
+        args = ['set-sink-volume', 'm7', f'{target}%']
+    rc, _ = run_cmd(PULSE + args, timeout=2)
+    if rc == 0:
+        current, muted = volume_info()
+        if current is not None:
+            notification = Path('/run/m7/volume-notification')
+            old = notification.read_text().strip() if notification.exists() else '0'
+            old = old if old.isdigit() else '0'
+            icon = 'audio-volume-muted-symbolic' if muted or current == 0 else 'audio-volume-high-symbolic'
+            label = 'Muted' if muted else f'Volume {current}%'
+            _, output = run_cmd(['notify-send', '--print-id', '--replace-id', old,
+                                 '--app-name', 'Sound', '--icon', icon,
+                                 '--expire-time', '1200', '--hint', f'int:value:{0 if muted else current}',
+                                 '--hint', 'boolean:transient:true', label], timeout=3)
+            identifier = re.search(r'(?m)^(\d+)$', output)
+            if identifier:
+                notification.write_text(identifier[1])
+    return rc
+
+
+def panel_status(kind, native=False):
+    icon = None
+    text = ''
+    tooltip = ''
+    if kind == 'wifi':
+        info = get_wifi_info()
+        online = info['state'] == 'COMPLETED' and info['ip'] != 'No IP'
+        signal = re.search(r'-?\d+', info['signal'])
+        dbm = int(signal[0]) if signal else -100
+        level = 'excellent' if dbm > -55 else 'good' if dbm > -67 else 'ok' if dbm > -78 else 'weak'
+        icon = 'network-wireless-signal-' + (level if online else 'none')
+        tooltip = f"{info['ssid']} · {info['ip']} · {info['signal']}" if online else 'Wi-Fi disconnected'
+    elif kind == 'bluetooth':
+        info = get_bt_info()
+        icon = 'bluetooth-active' if info['host'] == 'Running' else 'bluetooth-disabled'
+        tooltip = 'Bluetooth: ' + info['state']
+    elif kind == 'volume':
+        volume, muted = volume_info()
+        level = 'muted' if muted or volume is None or volume == 0 else 'low' if volume < 35 else 'medium' if volume < 70 else 'high'
+        icon = 'audio-volume-' + level
+        text = f'{volume}%' if volume is not None else '—'
+        tooltip = 'Volume unavailable' if volume is None else 'Muted' if muted else f'Volume {volume}%'
+    elif kind == 'battery':
+        capacity, state = battery_info()
+        level = min(100, max(0, (capacity or 0) // 10 * 10))
+        icon = f'battery-level-{level}' + ('-charged' if level == 100 else '-charging' if state == 'Charging' else '')
+        text = f'{capacity}%' if capacity is not None else '—'
+        tooltip = f'Battery: {text} · {state}'
+    elif kind == 'speed':
+        base = Path('/sys/class/net/wlan0/statistics')
+        cache = Path('/run/m7/panel-network.json')
+        now = time.monotonic()
+        try:
+            rx, tx = (int((base / name).read_text()) for name in ('rx_bytes', 'tx_bytes'))
+            try:
+                previous = json.loads(cache.read_text())
+                elapsed = now - previous[0]
+                down, up = (max(0, value - old) / elapsed if elapsed > 0 else 0 for value, old in zip((rx, tx), previous[1:]))
+            except (OSError, ValueError, TypeError):
+                down = up = 0
+            cache.write_text(json.dumps([now, rx, tx]))
+            text = f'↓ {down / 1024:.0f}K  ↑ {up / 1024:.0f}K'
+        except OSError:
+            text = 'Offline'
+        tooltip = 'Wi-Fi download / upload in KiB/s'
+    elif kind == 'power':
+        icon = 'system-shutdown'
+        tooltip = 'Power and settings'
+    icon_path = f'/usr/share/icons/Adwaita/24x24/{"actions" if kind == "power" else "status"}/{icon}-symbolic.symbolic.png' if icon else ''
+    if native:
+        tab = 'wifi' if kind in ('wifi', 'speed') else 'bluetooth' if kind == 'bluetooth' else 'system'
+        print(f'<img>{html.escape(icon_path)}</img><txt>{html.escape(text)}</txt><tool>{html.escape(tooltip)}</tool><click>/sbin/m7-settings --tab {tab}</click>')
+        return
+    if icon:
+        print(icon_path)
+    print(text)
+    print('\x1b[2J' + tooltip, file=sys.stderr)
+
+
+def run_cmd(args, timeout=12):
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout or '') + (p.stderr or '')
+    except Exception as exc:
+        return 1, str(exc)
+
+
+def wpa_cli(*args):
+    return run_cmd(['wpa_cli', '-p', WPA_CTRL, '-i', 'wlan0', *args], timeout=8)
+
+
+def get_wifi_info():
+    rc, st_out = wpa_cli('status')
+    info = {}
+    if rc == 0:
+        for line in st_out.splitlines():
+            if '=' in line:
+                k, v = line.split('=', 1)
+                info[k.strip()] = v.strip()
+    _, ip_out = run_cmd(['ip', '-4', '-br', 'addr', 'show', 'wlan0'])
+    ip_addr = 'No IP'
+    for tok in ip_out.split():
+        if '/' in tok:
+            ip_addr = tok
+            break
+    _, link_out = run_cmd(['iw', 'dev', 'wlan0', 'link'])
+    sig = ''
+    for line in link_out.splitlines():
+        if 'signal:' in line:
+            sig = line.split('signal:', 1)[1].strip()
+    return {
+        'state': info.get('wpa_state', 'OFF / NO WPA'),
+        'ssid': info.get('ssid', '-'),
+        'ip': ip_addr,
+        'mac': info.get('address', '-'),
+        'signal': sig or '-',
+    }
+
+
+def parse_scan_results():
+    rc, out = wpa_cli('scan_results')
+    if rc != 0:
+        return []
+    seen = {}
+    for line in out.splitlines()[1:]:
+        parts = line.split('\t')
+        if len(parts) < 5:
+            continue
+        bssid, freq, sig, flags, ssid = parts[:5]
+        ssid = ssid.strip()
+        if not ssid or ssid.startswith('NVRAM WARNING'):
+            continue
+        try:
+            sig_i = int(sig)
+        except ValueError:
+            sig_i = -99
+        sec = 'WPA2/PSK' if ('WPA' in flags or 'RSN' in flags) else ('WEP' if 'WEP' in flags else 'Open')
+        prev = seen.get(ssid)
+        if prev is None or sig_i > prev[1]:
+            seen[ssid] = (ssid, sig_i, sec, freq, bssid)
+    return sorted(seen.values(), key=lambda x: x[1], reverse=True)
+
+
+def save_wpa_conf(ssid, psk):
+    ssid_hex = ssid.encode('utf-8').hex()
+    lines = [
+        f'ctrl_interface={WPA_CTRL}',
+        'update_config=0',
+        'network={',
+        f'    ssid={ssid_hex}',
+    ]
+    if psk:
+        safe_psk = psk.replace('\\', '\\\\').replace('"', '\\"')
+        lines.append(f'    psk="{safe_psk}"')
+        lines.append('    key_mgmt=WPA-PSK')
+    else:
+        lines.append('    key_mgmt=NONE')
+    lines.append('}')
+    WPA_CONF.write_text('\n'.join(lines) + '\n')
+    os.chmod(WPA_CONF, 0o600)
+
+
+def get_bt_info():
+    adapter = BT_BDADDR.read_text().strip() if BT_BDADDR.exists() else '-'
+    peer = BT_PEER.read_text().strip() if BT_PEER.exists() else '-'
+    stpbt = os.path.exists('/dev/stpbt')
+    _, ps_hal = run_cmd(['pgrep', '-f', 'android.hardware.bluetooth@1.0-service-mediatek'])
+    _, ps_host = run_cmd(['pgrep', '-x', 'm7-bt-host'])
+    log_lines = []
+    state = 'Stopped'
+    if BT_LOG.exists():
+        log_lines = BT_LOG.read_text(errors='replace').splitlines()[-14:]
+        for line in reversed(log_lines):
+            if 'connection state=2' in line or 'HID connection state=2' in line:
+                state = 'Connected'
+                break
+            if 'connection state=1' in line:
+                state = 'Connecting'
+                break
+            if 'connection state=0' in line and 'ACL' not in line:
+                state = 'Disconnected / Waiting'
+                break
+        if ps_host.strip() and state == 'Stopped':
+            state = 'Host Active (Waiting Peer)'
+    return {
+        'adapter': adapter,
+        'peer': peer,
+        'stpbt': 'Ready' if stpbt else 'Absent',
+        'hal': 'Running' if ps_hal.strip() else 'Stopped',
+        'host': 'Running' if ps_host.strip() else 'Stopped',
+        'state': state,
+        'log': '\n'.join(log_lines),
+    }
+
+
+def main():
+    bus = Path('/run/m7/desktop-bus')
+    if 'DBUS_SESSION_BUS_ADDRESS' not in os.environ and bus.exists():
+        os.environ['DBUS_SESSION_BUS_ADDRESS'] = bus.read_text().strip()
+    if len(sys.argv) == 3 and sys.argv[1] == '--panel':
+        panel_status(sys.argv[2], native=True)
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == '--volume':
+        if sys.argv[2] not in ('up', 'down', 'mute'):
+            raise SystemExit(64)
+        raise SystemExit(change_volume(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] == '--status':
+        panel_status(sys.argv[2])
+        return
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if LOCK_FILE.exists():
+        try:
+            old = int(LOCK_FILE.read_text().strip())
+            command = Path(f'/proc/{old}/cmdline').read_bytes()
+            if old != os.getpid() and b'/sbin/m7-settings' in command:
+                os.kill(old, 15)
+        except (OSError, ValueError):
+            pass
+    LOCK_FILE.write_text(str(os.getpid()))
+    import importlib.util
+    path = Path(__file__).with_name('settings_ui.py')
+    if not path.exists():
+        path = Path('/usr/lib/m7/settings_ui.py')
+    spec = importlib.util.spec_from_file_location('m7_settings_ui', path)
+    ui = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ui)
+    page = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == '--tab' else 'wifi'
+    ui.run(sys.modules[__name__], page)
+
+
+if __name__ == '__main__':
+    main()
